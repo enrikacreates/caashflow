@@ -1184,36 +1184,51 @@ export async function clearAllPayNow(periodId: string, sessionId: string) {
  * On flag, a non-split bill auto-doubles its amount (last month + this month) and
  * marks itself to-pay so this period's income covers it. Clearing restores the default.
  */
+/**
+ * Mark a bill Late: the line you're paying is last month's bill. This month's bill comes
+ * back right away as its own fresh line, pinned to the top with !!, so it can't slip out of
+ * sight. Unticking takes the fresh line away again, as long as nothing has been funded on it.
+ */
 export async function toggleExpenseOverdue(expenseId: string, periodId: string, value: boolean) {
   const supabase = await createClient()
   const teamId = await getUserTeamId()
 
-  const update: Record<string, unknown> = { is_overdue: value, updated_at: new Date().toISOString() }
-
-  if (value) {
-    const { data: exp } = await supabase
-      .from('period_expenses')
-      .select('default_amount, is_split')
-      .eq('id', expenseId)
-      .eq('team_id', teamId)
-      .single()
-    if (exp && !exp.is_split) {
-      update.amount_override = exp.default_amount * 2
-      update.pay_now = true
-    }
-  } else {
-    // Clearing the flag undoes what flagging did: restore the default amount and drop it from pay-now.
-    update.amount_override = null
-    update.pay_now = false
-  }
-
   const { error } = await supabase
     .from('period_expenses')
-    .update(update)
+    .update({ is_overdue: value, updated_at: new Date().toISOString() })
     .eq('id', expenseId)
     .eq('team_id', teamId)
+  if (error) throw new Error(`Failed to mark late: ${error.message}`)
 
-  if (error) throw new Error(`Failed to toggle overdue: ${error.message}`)
+  const { data: copies } = await supabase
+    .from('period_expenses')
+    .select('id, pay_now, paid, cleared, paid_amount, is_split, is_complete')
+    .eq('team_id', teamId)
+    .eq('late_copy_of', expenseId)
+
+  if (value) {
+    if (!copies?.length) {
+      const { data: l, error: findError } = await supabase
+        .from('period_expenses').select('*').eq('id', expenseId).eq('team_id', teamId).single()
+      if (findError) throw new Error(`Failed to find that bill: ${findError.message}`)
+      const { error: insertError } = await supabase.from('period_expenses').insert({
+        ...freshLineFrom(l, periodId, teamId),
+        // This month's bill is the line's usual amount, whatever was typed on the late one
+        default_amount: l.default_amount,
+        urgent: true,
+        late_copy_of: expenseId,
+      })
+      if (insertError) throw new Error(`Failed to add this month's bill: ${insertError.message}`)
+    }
+  } else {
+    const untouched = (copies ?? []).filter(
+      (c) => !c.pay_now && !c.paid && !c.cleared && !c.is_split && !c.is_complete && !Number(c.paid_amount)
+    )
+    if (untouched.length) {
+      await supabase.from('period_expenses').delete().eq('team_id', teamId).in('id', untouched.map((c) => c.id))
+    }
+  }
+
   revalidatePath(`/periods/${periodId}`)
   revalidatePath('/')
 }
@@ -1309,24 +1324,12 @@ export async function addManualIncome(
 }
 
 /**
- * Bring a bill settled earlier this month back into the pool as a fresh, unfunded line, for
- * when it still needs paying (a late bill, a second fill-up). The earlier line keeps its
- * history; the new one picks up the same priority, account and place in the order.
+ * A fresh, unfunded copy of a budget line: same bill, priority, account and place in the
+ * order, starting at what was budgeted on it.
  */
-export async function payExpenseAgain(expenseId: string, periodId: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
-
-  const { data: l, error } = await supabase
-    .from('period_expenses')
-    .select('*')
-    .eq('id', expenseId)
-    .eq('team_id', teamId)
-    .eq('period_id', periodId)
-    .single()
-  if (error) throw new Error(`Failed to find that bill: ${error.message}`)
-
-  const { error: insertError } = await supabase.from('period_expenses').insert({
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function freshLineFrom(l: any, periodId: string, teamId: string) {
+  return {
     period_id: periodId,
     team_id: teamId,
     base_item_id: l.base_item_id,
@@ -1351,7 +1354,28 @@ export async function payExpenseAgain(expenseId: string, periodId: string) {
     cleared: false,
     amount_override: null,
     paid_amount: 0,
-  })
+  }
+}
+
+/**
+ * Bring a bill settled earlier this month back into the pool as a fresh, unfunded line, for
+ * when it still needs paying (a late bill, a second fill-up). The earlier line keeps its
+ * history; the new one picks up the same priority, account and place in the order.
+ */
+export async function payExpenseAgain(expenseId: string, periodId: string) {
+  const supabase = await createClient()
+  const teamId = await getUserTeamId()
+
+  const { data: l, error } = await supabase
+    .from('period_expenses')
+    .select('*')
+    .eq('id', expenseId)
+    .eq('team_id', teamId)
+    .eq('period_id', periodId)
+    .single()
+  if (error) throw new Error(`Failed to find that bill: ${error.message}`)
+
+  const { error: insertError } = await supabase.from('period_expenses').insert(freshLineFrom(l, periodId, teamId))
   if (insertError) throw new Error(`Failed to add that bill again: ${insertError.message}`)
 
   revalidatePath(`/periods/${periodId}`)

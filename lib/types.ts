@@ -138,6 +138,8 @@ export interface PeriodExpense {
   debt_id: string | null
   savings_goal_id: string | null
   // Session whose income funded this bill; null = still in the month's unfunded pool
+  // Set on this month's line when the bill was marked Late; points at last month's line
+  late_copy_of?: string | null
   session_id: string | null
   // Paid without budgeted income behind it (see BillPayment); budget math skips these
   paid_outside: boolean

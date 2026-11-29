@@ -988,20 +988,14 @@ export default function PeriodDetailClient({
       catch { notifyError() }
     })
 
-  const handleToggleOverdue = (id: string, value: boolean) => {
-    const exp = optExpenses.find((e) => e.id === id)
+  // Late: the line is last month's bill. The server adds this month's as a fresh !! line
+  // (or takes it away again on untick), which shows once the save lands.
+  const handleToggleOverdue = (id: string, value: boolean) =>
     startTransition(async () => {
       applyExpenseOpt({ kind: 'field', id, field: 'is_overdue', value })
-      if (value && exp && !exp.is_split) {
-        applyExpenseOpt({ kind: 'field', id, field: 'pay_now', value: true })
-        applyExpenseOpt({ kind: 'field', id, field: 'amount_override', value: exp.default_amount * 2 })
-      } else if (!value) {
-        applyExpenseOpt({ kind: 'field', id, field: 'amount_override', value: null })
-        applyExpenseOpt({ kind: 'field', id, field: 'pay_now', value: false })
-      }
-      await toggleExpenseOverdue(id, period.id, value)
+      try { await toggleExpenseOverdue(id, period.id, value) }
+      catch { notifyError('Could not mark that bill late. Please try again.') }
     })
-  }
 
   const handleAddPayment = (id: string) => {
     const now = new Date(0).toISOString()
@@ -2775,14 +2769,7 @@ function ExpenseRow({
     ? 'bg-primary-teal/[0.15] hover:bg-[#f2e9e9]'
     : 'odd:bg-bg-white even:bg-[#ebf0f0] hover:bg-[#f2e9e9]'
 
-  const handleOverdueClick = () => {
-    const next = !expense.is_overdue
-    // Non-split bills auto-double (last month + this month); the figure stays editable
-    if (!expense.is_split) {
-      setAmountInput(next ? String(expense.default_amount * 2) : String(expense.default_amount))
-    }
-    onToggleOverdue(expense.id, next)
-  }
+  const handleOverdueClick = () => onToggleOverdue(expense.id, !expense.is_overdue)
 
   return (
     <>
@@ -2827,20 +2814,28 @@ function ExpenseRow({
 
         {/* Name */}
         <td className="px-2 py-3">
-          {!rowDisabled && (
+          {expense.late_copy_of ? (
+            <span className="block text-[10px] font-semibold mb-0.5 text-urgent" title="This month's bill, added when last month's was marked late">
+              This month&apos;s
+            </span>
+          ) : !rowDisabled ? (
             <button
               type="button"
               onClick={handleOverdueClick}
-              title={expense.is_overdue ? 'Clear past-due flag' : 'Mark past due — carried from a prior period (doubles the amount)'}
+              title={expense.is_overdue
+                ? "Last month's bill. Tap to undo; this month's line goes away if it isn't funded yet."
+                : "Late? Mark this as last month's bill and this month's comes back pinned to the top"}
               className={`block text-[10px] font-semibold mb-0.5 transition-colors hover:text-warning ${
                 expense.is_overdue ? 'text-warning' : 'text-text-muted/50'
               }`}
             >
-              {expense.is_overdue ? 'Past due ✕' : 'Past due?'}
+              {expense.is_overdue ? "Last month's ✕" : 'Late?'}
             </button>
-          )}
+          ) : expense.is_overdue ? (
+            <span className="block text-[10px] font-semibold mb-0.5 text-text-muted">Last month&apos;s</span>
+          ) : null}
           <span className="inline-flex items-center gap-1 flex-wrap">
-            {expense.is_overdue && <span title="Overdue — carried from a prior period">🚩</span>}
+            {expense.is_overdue && <span title="Last month's bill, paid late">🚩</span>}
             {onEdit && !rowDisabled ? (
               <button
                 type="button"
