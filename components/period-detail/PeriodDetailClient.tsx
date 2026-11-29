@@ -14,6 +14,7 @@ import {
   addManualIncome,
   removeManualIncome,
   updateManualIncome,
+  payExpenseAgain,
   setIncomeType,
   setIncomeDeduction,
   toggleExpenseSplit,
@@ -58,7 +59,7 @@ import MathInput from '@/components/ui/MathInput'
 import { hasCents, roundUpToDollar } from '@/lib/math-input'
 import RecentActivity from '@/components/period-detail/RecentActivity'
 import { expenseLabel } from '@/lib/annual'
-import type { LinkedInvoiceRow } from '@/lib/sessions'
+import type { EarlierBill, LinkedInvoiceRow } from '@/lib/sessions'
 import type {
   BudgetPeriod,
   BudgetSession,
@@ -123,6 +124,8 @@ interface Props {
   // Every invoice linked anywhere in this month (an invoice can only be linked once)
   monthLinkedInvoiceIds: string[]
   expenses: PeriodExpense[]
+  // This month's bills settled in other sessions (or paid outside), for "Show earlier"
+  earlierBills?: EarlierBill[]
   linkedInvoices: LinkedInvoiceRow[]
   manualIncome: PeriodManualIncome[]
   linkableInvoices: Invoice[]
@@ -145,6 +148,7 @@ export default function PeriodDetailClient({
   isNewestSession,
   monthLinkedInvoiceIds,
   expenses,
+  earlierBills = [],
   linkedInvoices,
   manualIncome,
   linkableInvoices,
@@ -169,6 +173,9 @@ export default function PeriodDetailClient({
   const [expenseSearch, setExpenseSearch] = useState('')
   // Search sits behind an icon until it's in use, to give the table more room
   const [searchOpen, setSearchOpen] = useState(false)
+  // Bills settled earlier this month, out of sight until asked for
+  const [showEarlier, setShowEarlier] = useState(false)
+  const [againIds, setAgainIds] = useState<Set<string>>(new Set())
   // Fill / Fund all / Clear all live in one small menu
   const [actionsOpen, setActionsOpen] = useState(false)
   const actionsRef = useRef<HTMLDivElement>(null)
@@ -672,6 +679,17 @@ export default function PeriodDetailClient({
       })
       try { await addManualIncome(period.id, session.id, description, amount) }
       catch { notifyError('Could not add that income. Please try again.') }
+    })
+  }
+
+  const handlePayAgain = (id: string) => {
+    setAgainIds((s) => new Set(s).add(id))
+    startTransition(async () => {
+      try { await payExpenseAgain(id, period.id) }
+      catch {
+        setAgainIds((s) => { const n = new Set(s); n.delete(id); return n })
+        notifyError('Could not add that bill again. Please try again.')
+      }
     })
   }
 
@@ -2085,6 +2103,50 @@ export default function PeriodDetailClient({
               </tfoot>
             </table>
         </div>
+
+        {/* Earlier this month: bills settled in another session, so a late one that still
+            needs paying isn't out of sight, out of mind. Pay again adds a fresh line. */}
+        {earlierBills.length > 0 && (
+          <div className="mt-4">
+            <button
+              type="button"
+              onClick={() => setShowEarlier((v) => !v)}
+              aria-expanded={showEarlier}
+              className="inline-flex items-center gap-2 text-caption text-text-muted hover:text-primary transition-colors"
+            >
+              <span className="text-base leading-none">{showEarlier ? '▾' : '▸'}</span>
+              {showEarlier ? 'Hide earlier bills' : 'Show earlier bills'}
+              <span className="text-text-muted/70">({earlierBills.length} paid or settled this month)</span>
+            </button>
+            {showEarlier && (
+              <ul className="mt-3 space-y-2">
+                {earlierBills.map((b) => {
+                  const added = againIds.has(b.id)
+                  return (
+                    <li key={b.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md bg-surface-beige/40 px-4 py-2.5">
+                      <span className="min-w-0 flex-1 text-caption font-semibold text-text-heading">{b.name}</span>
+                      <span className="text-caption font-bold text-text-heading tabular-nums">{formatCurrency(b.amount)}</span>
+                      <span className="text-[11px] text-text-muted w-40">{b.status} · {b.where}</span>
+                      {isNewestSession && !isLocked && (
+                        added ? (
+                          <span className="text-[11px] font-semibold text-primary-teal w-24 text-right">Added above ✓</span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handlePayAgain(b.id)}
+                            className="w-24 text-right text-caption font-bold text-primary-teal hover:underline"
+                          >
+                            + Pay again
+                          </button>
+                        )
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </div>
+        )}
         </>
         )}
       </div>

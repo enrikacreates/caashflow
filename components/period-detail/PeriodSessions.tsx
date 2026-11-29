@@ -6,7 +6,7 @@ import PeriodDetailClient from '@/components/period-detail/PeriodDetailClient'
 import MonthOverview from '@/components/period-detail/MonthOverview'
 import { closeOutAndStartSession, startNewSession, updateSession, removeEmptySession } from '@/app/actions/sessions'
 import { notifyError } from '@/lib/toast'
-import { expensesForSession, localToday, sessionLabel } from '@/lib/sessions'
+import { earlierBills, expensesForSession, localToday, sessionLabel } from '@/lib/sessions'
 import type { LinkedInvoiceRow } from '@/lib/sessions'
 import type {
   Account,
@@ -308,6 +308,7 @@ export default function PeriodSessions(props: Props) {
           isNewestSession={active.id === newest.id}
           monthLinkedInvoiceIds={props.linkedInvoices.map((li) => li.invoice_id)}
           expenses={expensesForSession(props.expenses, active.id, active.id === newest.id)}
+          earlierBills={earlierBills(props.expenses, expensesForSession(props.expenses, active.id, active.id === newest.id), sessions)}
           linkedInvoices={props.linkedInvoices.filter((li) => li.session_id === active.id)}
           manualIncome={props.manualIncome.filter((mi) => mi.session_id === active.id)}
           linkableInvoices={props.linkableInvoices}

@@ -1308,6 +1308,57 @@ export async function addManualIncome(
   await recalculatePeriodIncome(periodId)
 }
 
+/**
+ * Bring a bill settled earlier this month back into the pool as a fresh, unfunded line, for
+ * when it still needs paying (a late bill, a second fill-up). The earlier line keeps its
+ * history; the new one picks up the same priority, account and place in the order.
+ */
+export async function payExpenseAgain(expenseId: string, periodId: string) {
+  const supabase = await createClient()
+  const teamId = await getUserTeamId()
+
+  const { data: l, error } = await supabase
+    .from('period_expenses')
+    .select('*')
+    .eq('id', expenseId)
+    .eq('team_id', teamId)
+    .eq('period_id', periodId)
+    .single()
+  if (error) throw new Error(`Failed to find that bill: ${error.message}`)
+
+  const { error: insertError } = await supabase.from('period_expenses').insert({
+    period_id: periodId,
+    team_id: teamId,
+    base_item_id: l.base_item_id,
+    name: l.name,
+    default_amount: l.is_split ? l.default_amount : (l.amount_override ?? l.default_amount),
+    due_day: l.due_day,
+    account: l.account,
+    priority_category: l.priority_category,
+    frequency: l.frequency,
+    auto_pay: l.auto_pay,
+    pay_url: l.pay_url,
+    notes: l.notes,
+    tags: l.tags ?? [],
+    debt_id: l.debt_id,
+    savings_goal_id: l.savings_goal_id,
+    track_spending: l.track_spending ?? false,
+    is_cash: l.is_cash ?? false,
+    sort_order: l.sort_order,
+    pay_now: false,
+    transferred: false,
+    paid: false,
+    cleared: false,
+    amount_override: null,
+    paid_amount: 0,
+  })
+  if (insertError) throw new Error(`Failed to add that bill again: ${insertError.message}`)
+
+  revalidatePath(`/periods/${periodId}`)
+  revalidatePath('/periods')
+  revalidatePath('/')
+}
+
 /** Fix a manual income entry in place (a typo in the name or the cents). */
 export async function updateManualIncome(id: string, data: { description?: string; amount?: number }) {
   const supabase = await createClient()

@@ -89,3 +89,49 @@ export function expensesForSession(expenses: PeriodExpense[], sessionId: string,
   }
   return result
 }
+
+export interface EarlierBill {
+  id: string
+  name: string
+  amount: number
+  /** Where it was settled: a session label, or "Paid outside" */
+  where: string
+  status: 'Cleared' | 'Funded' | 'Checked to pay' | 'Paid outside' | 'Open'
+}
+
+/**
+ * This month's bills that the session in view doesn't show: settled or funded in another
+ * session, or paid outside the budget. "Show earlier" lists them so a late bill that still
+ * needs paying isn't out of sight, out of mind.
+ */
+export function earlierBills(
+  expenses: PeriodExpense[],
+  inView: PeriodExpense[],
+  sessions: Pick<BudgetSession, 'id' | 'seq' | 'name' | 'session_date'>[]
+): EarlierBill[] {
+  const shown = new Set(inView.map((e) => e.id))
+  const label = new Map(sessions.map((s) => [s.id, sessionLabel(s)]))
+  return expenses
+    .filter((e) => !shown.has(e.id))
+    .map((e) => {
+      const lastPayment = [...(e.payments ?? [])].reverse().find((p) => p.session_id)
+      const sessionId = e.is_split ? lastPayment?.session_id ?? null : e.session_id
+      const amount = e.is_split
+        ? (e.payments ?? []).reduce((sum, p) => sum + Number(p.amount ?? 0), 0)
+        : Number(e.amount_override ?? e.default_amount)
+      const status: EarlierBill['status'] = e.paid_outside
+        ? 'Paid outside'
+        : e.cleared || e.is_complete ? 'Cleared'
+        : e.paid ? 'Funded'
+        : e.pay_now ? 'Checked to pay'
+        : 'Open'
+      return {
+        id: e.id,
+        name: e.name,
+        amount,
+        where: e.paid_outside ? 'Outside the budget' : (sessionId && label.get(sessionId)) || 'Earlier',
+        status,
+      }
+    })
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
