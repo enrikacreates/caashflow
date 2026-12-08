@@ -4,9 +4,10 @@ import { useOptimistic, useState, useTransition, useEffect } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { localToday } from '@/lib/sessions'
 import { useSearchParams, useRouter } from 'next/navigation'
-import { archiveBaseItem, restoreBaseItem, deleteBaseBudgetItem, resetBaseBudgetToDefaults, setBaseItemTrackSpending, reorderBaseItems } from '@/app/actions/base-budget'
+import { archiveBaseItem, restoreBaseItem, deleteBaseBudgetItem, resetBaseBudgetToDefaults, setBaseItemTrackSpending, setBaseItemAccount, reorderBaseItems } from '@/app/actions/base-budget'
 import { startDragReorder } from '@/lib/dragReorder'
 import DotCorner from '@/components/ui/DotCorner'
+import AccountPicker from '@/components/ui/AccountPicker'
 import { notifyError, notifyUndo } from '@/lib/toast'
 import { formatCurrency, getPriorityColor, linkHref } from '@/lib/utils'
 import type { BaseBudgetItem, Frequency, Account, PriorityCategoryRecord } from '@/lib/types'
@@ -42,8 +43,9 @@ export default function BaseBudgetClient({ items, archivedItems, accounts, categ
   // Optimistic mirror — deletes drop instantly, track-spending flips instantly.
   const [optItems, applyItemsOpt] = useOptimistic(
     items,
-    (state: BaseBudgetItem[], u: { kind: 'delete'; id: string } | { kind: 'track'; id: string; value: boolean } | { kind: 'order'; ids: string[]; base: number }) => {
+    (state: BaseBudgetItem[], u: { kind: 'delete'; id: string } | { kind: 'track'; id: string; value: boolean } | { kind: 'account'; id: string; value: string | null } | { kind: 'order'; ids: string[]; base: number }) => {
       if (u.kind === 'delete') return state.filter((i) => i.id !== u.id)
+      if (u.kind === 'account') return state.map((i) => (i.id === u.id ? { ...i, account: u.value } : i))
       if (u.kind === 'order') return state.map((i) => (u.ids.includes(i.id) ? { ...i, sort_order: u.base + u.ids.indexOf(i.id) } : i))
       return state.map((i) => (i.id === u.id ? { ...i, track_spending: u.value } : i))
     }
@@ -184,6 +186,13 @@ export default function BaseBudgetClient({ items, archivedItems, accounts, categ
     })
   }
 
+  const handleAccountChange = (id: string, value: string | null) =>
+    startTransition(async () => {
+      applyItemsOpt({ kind: 'account', id, value })
+      try { await setBaseItemAccount(id, value) }
+      catch { notifyError('Could not change that account. Please try again.') }
+    })
+
   const handleTrackChange = (id: string, value: boolean) =>
     startTransition(async () => {
       applyItemsOpt({ kind: 'track', id, value })
@@ -269,7 +278,13 @@ export default function BaseBudgetClient({ items, archivedItems, accounts, categ
                       </td>
                       <td className="px-4 py-3 text-caption font-bold text-text-heading">{formatCurrency(item.default_amount)}</td>
                       <td className="px-4 py-3 text-caption text-text-muted">{item.due_day || '—'}</td>
-                      <td className="px-4 py-3 text-caption text-text-muted">{item.account || '—'}</td>
+                      <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
+                        <AccountPicker
+                          value={item.account}
+                          accounts={accounts.map((a) => a.name)}
+                          onChange={(v) => handleAccountChange(item.id, v)}
+                        />
+                      </td>
                       <td className="px-4 py-3">
                         {item.priority_category ? (
                           <span title={item.priority_category} className={`inline-block px-2.5 py-1 rounded-full text-caption font-bold uppercase ${getPriorityColor(categoryColorMap.get(item.priority_category))}`}>

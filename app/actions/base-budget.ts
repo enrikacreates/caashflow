@@ -162,6 +162,34 @@ export async function updateBaseBudgetItem(formData: FormData) {
   revalidatePath('/')
 }
 
+/**
+ * Change a baseline bill's account from the table. It follows into budgets already made on
+ * lines not yet funded or settled; anything already funded keeps the account it moved from.
+ */
+export async function setBaseItemAccount(id: string, account: string | null) {
+  const supabase = await createClient()
+  const teamId = await getUserTeamId()
+  const now = new Date().toISOString()
+
+  const { error } = await supabase
+    .from('base_budget_items')
+    .update({ account, updated_at: now })
+    .eq('id', id)
+    .eq('team_id', teamId)
+  if (error) throw new Error(`Failed to change account: ${error.message}`)
+
+  await supabase
+    .from('period_expenses')
+    .update({ account, updated_at: now })
+    .eq('team_id', teamId)
+    .eq('base_item_id', id)
+    .eq('pay_now', false).eq('paid', false).eq('cleared', false).eq('is_complete', false)
+
+  revalidatePath('/base-budget')
+  revalidatePath('/periods', 'layout')
+  revalidatePath('/')
+}
+
 /** Quick inline toggle of a baseline item's draw-down (track-spending) flag. */
 export async function setBaseItemTrackSpending(id: string, value: boolean) {
   const supabase = await createClient()
