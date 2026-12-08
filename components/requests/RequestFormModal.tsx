@@ -60,7 +60,7 @@ export default function RequestFormModal({
     <div className="fixed inset-0 bg-black/30 z-50 flex items-center justify-center p-4" onClick={onClose}>
       <div className="bg-bg-white rounded-lg shadow-lg p-6 w-full max-w-lg max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-6">
-          <h2 className="text-[36px] leading-tight font-bold text-text-heading">{editItem ? 'Edit Request' : 'Add Request'}</h2>
+          <h2 className="text-[36px] leading-tight font-bold text-text-heading">{editItem ? 'Edit UpNext item' : 'Add to UpNext'}</h2>
           <button onClick={onClose} className="text-text-muted hover:text-text-heading text-xl transition-colors">✕</button>
         </div>
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -121,9 +121,9 @@ export default function RequestFormModal({
           <div>
             <label className="block text-caption font-semibold text-text-heading mb-1">Status</label>
             <select name="status" defaultValue={editItem?.status || 'requested'} className={inputClass}>
-              <option value="requested">Requested</option>
-              <option value="approved">Approved</option>
-              <option value="purchased">Purchased</option>
+              <option value="requested">Up next</option>
+              <option value="approved">Planned</option>
+              <option value="purchased">Bought</option>
               <option value="obtained">Got it</option>
             </select>
           </div>

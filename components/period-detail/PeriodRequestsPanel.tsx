@@ -7,6 +7,7 @@ import { formatCurrency, getPriorityColor } from '@/lib/utils'
 import { notifyError } from '@/lib/toast'
 import RequestFormModal from '@/components/requests/RequestFormModal'
 import type { BudgetRequest, RequestStatus, PriorityCategoryRecord } from '@/lib/types'
+import { REQUEST_STATUS_LABEL } from '@/lib/constants'
 
 type PanelSortKey = 'priority' | 'amount' | 'recent' | 'name' | 'status'
 const defaultDir = (key: PanelSortKey): 'asc' | 'desc' => (key === 'amount' || key === 'recent' ? 'desc' : 'asc')
@@ -18,10 +19,7 @@ function priorityCode(name: string): string {
 }
 
 const STATUS_LABEL: Record<RequestStatus, string> = {
-  requested: 'Requested',
-  approved: 'Approved',
-  purchased: 'Purchased',
-  obtained: 'Got it',
+  ...REQUEST_STATUS_LABEL,
 }
 const STATUS_PILL: Record<RequestStatus, string> = {
   requested: 'bg-surface-beige text-text-muted',
@@ -139,7 +137,7 @@ export default function PeriodRequestsPanel({
         await allocateRequestToPeriod(r.id, periodId)
       } catch {
         setAllocated((prev) => { const next = new Set(prev); next.delete(r.id); return next })
-        notifyError('Could not add that request to the budget. Please try again.')
+        notifyError('Could not add that to the budget. Please try again.')
       } finally {
         allocating.current.delete(r.id)
       }
@@ -152,11 +150,11 @@ export default function PeriodRequestsPanel({
         <h2 className="text-h3 font-bold text-text-heading">
           <button type="button" onClick={() => setOpen((o) => !o)} className="inline-flex items-center gap-2 hover:text-primary transition-colors">
             <span className="text-text-muted text-base leading-none">{open ? '▾' : '▸'}</span>
-            Requests
+            UpNext
           </button>
           <span className="text-caption font-medium text-text-muted ml-2">({visible.length})</span>
         </h2>
-        <span className="text-caption text-text-muted">Pull a wish-list item into this budget as an extra expense.</span>
+        <span className="text-caption text-text-muted">Pull an UpNext item into this budget as an extra expense.</span>
       </div>
 
       {open && (
@@ -164,7 +162,7 @@ export default function PeriodRequestsPanel({
           {!isLocked && (
             <div className="flex flex-wrap gap-2 items-end bg-surface-beige rounded-sm p-4 mb-4">
               <div className="flex-1 min-w-[160px]">
-                <label className="block text-caption font-bold text-text-muted mb-1">Add a request</label>
+                <label className="block text-caption font-bold text-text-muted mb-1">Add to UpNext</label>
                 <input
                   type="text"
                   value={name}
@@ -209,9 +207,9 @@ export default function PeriodRequestsPanel({
               <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className={selectClass}>
                 <option value="active">Active</option>
                 <option value="all">All statuses</option>
-                <option value="requested">Requested</option>
-                <option value="approved">Approved</option>
-                <option value="purchased">Purchased</option>
+                <option value="requested">Up next</option>
+                <option value="approved">Planned</option>
+                <option value="purchased">Bought</option>
                 <option value="obtained">Got it</option>
               </select>
               {people.length > 0 && (
@@ -231,7 +229,7 @@ export default function PeriodRequestsPanel({
           )}
 
           {requests.length === 0 ? (
-            <p className="text-caption text-text-muted">No requests yet. Add one above — it lands on your wish list.</p>
+            <p className="text-caption text-text-muted">Nothing up next yet. Add something above and it lands on your UpNext list.</p>
           ) : visible.length === 0 ? (
             <p className="text-caption text-text-muted">Nothing matches your filters.</p>
           ) : (
@@ -252,7 +250,7 @@ export default function PeriodRequestsPanel({
                         <button
                           type="button"
                           onClick={() => setEditing(r)}
-                          title="Edit request details"
+                          title="Edit details"
                           className="block max-w-full text-caption font-medium text-text-heading truncate text-left hover:text-primary hover:underline transition-colors"
                         >
                           {r.name}

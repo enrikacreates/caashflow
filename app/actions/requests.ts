@@ -61,7 +61,7 @@ export async function renameRequestedFor(from: string, to: string) {
     .update(budget_requests)
     .set({ requested_for: t || null, updated_at: new Date().toISOString() })
     .where(and(eq(budget_requests.team_id, teamId), eq(budget_requests.requested_for, from)))
-  revalidatePath('/requests')
+  revalidatePath('/upnext')
 }
 
 /** Rename (or remove, if `to` is empty) a tag across every request that has it. */
@@ -82,7 +82,7 @@ export async function renameRequestTag(from: string, to: string) {
       .set({ tags: next, updated_at: new Date().toISOString() })
       .where(and(eq(budget_requests.id, r.id), eq(budget_requests.team_id, teamId)))
   }
-  revalidatePath('/requests')
+  revalidatePath('/upnext')
 }
 
 /** Fast brain-dump: create a request from a parsed quick-add line (defaults P7 / requested). */
@@ -98,7 +98,7 @@ export async function quickAddRequest(name: string, requestedFor: string | null 
     priority_category: 'P7: UpNext',
     status: 'requested',
   })
-  revalidatePath('/requests')
+  revalidatePath('/upnext')
   // Budget pages list requests too (Requests panel)
   revalidatePath('/periods/[periodId]', 'page')
 }
@@ -121,7 +121,7 @@ export async function createBudgetRequest(formData: FormData) {
 
   await db.insert(budget_requests).values(request)
 
-  revalidatePath('/requests')
+  revalidatePath('/upnext')
 }
 
 export async function updateBudgetRequest(formData: FormData) {
@@ -161,7 +161,7 @@ export async function updateBudgetRequest(formData: FormData) {
     await deleteRequestImage(teamId, before.image_url)
   }
 
-  revalidatePath('/requests')
+  revalidatePath('/upnext')
 }
 
 export async function deleteBudgetRequest(id: string) {
@@ -174,7 +174,7 @@ export async function deleteBudgetRequest(id: string) {
 
   await deleteRequestImage(teamId, deleted[0]?.image_url)
 
-  revalidatePath('/requests')
+  revalidatePath('/upnext')
 }
 
 /** Upload a request image (file picker or camera) to Cloudflare R2; returns the public URL. */
@@ -206,7 +206,7 @@ export async function setRequestStatus(id: string, status: string) {
     .update(budget_requests)
     .set({ status, updated_at: new Date().toISOString() })
     .where(and(eq(budget_requests.id, id), eq(budget_requests.team_id, teamId)))
-  revalidatePath('/requests')
+  revalidatePath('/upnext')
 }
 
 /** The team's latest active period — used to offer "Allocate to {period}". */
@@ -260,7 +260,7 @@ export async function allocateRequestToPeriod(requestId: string, periodId: strin
     .set({ status: 'approved', updated_at: new Date().toISOString() })
     .where(and(eq(budget_requests.id, requestId), eq(budget_requests.team_id, teamId)))
 
-  revalidatePath('/requests')
+  revalidatePath('/upnext')
   revalidatePath(`/periods/${periodId}`)
 }
 
@@ -340,7 +340,7 @@ export async function setFamilyName(formData: FormData) {
     .where(eq(teams.id, teamId))
 
   revalidatePath('/settings')
-  revalidatePath('/requests')
+  revalidatePath('/upnext')
 }
 
 /** Settings: current family name + share slug. */

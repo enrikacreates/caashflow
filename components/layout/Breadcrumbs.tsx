@@ -12,7 +12,7 @@ const SECTIONS: Record<string, string> = {
   savings: 'Save Goals',
   'base-budget': 'Baseline',
   debts: 'Debt Demo',
-  requests: 'Requests',
+  upnext: 'UpNext',
   settings: 'Settings',
 }
 

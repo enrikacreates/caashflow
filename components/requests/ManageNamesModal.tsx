@@ -25,7 +25,7 @@ function RenameRow({
       <button
         onClick={onRemove}
         disabled={isPending}
-        title="Remove from all requests"
+        title="Remove from all items"
         className="shrink-0 text-caption text-text-muted hover:text-warning font-semibold transition-colors disabled:opacity-40"
       >
         ✕
@@ -46,7 +46,7 @@ export default function ManageNamesModal({
           <h2 className="text-[36px] leading-tight font-bold text-text-heading">Manage Who/What & Tags</h2>
           <button onClick={onClose} className="text-text-muted hover:text-text-heading text-xl transition-colors">✕</button>
         </div>
-        <p className="text-caption text-text-muted mb-5">Rename fixes typos across every request at once; ✕ removes the value from all.</p>
+        <p className="text-caption text-text-muted mb-5">Rename fixes typos across every item at once; ✕ removes the value from all.</p>
 
         <div className="mb-6">
           <h3 className="text-caption font-bold uppercase text-text-muted mb-2">Who / What</h3>

@@ -57,10 +57,10 @@ export default function DataManagement() {
   }
 
   const handleSeedRequests = () => {
-    if (!confirm('This will add default budget requests. Continue?')) return
+    if (!confirm('This will add default UpNext items. Continue?')) return
     startTransition(async () => {
       await seedBudgetRequestDefaults()
-      setMessage('Default requests seeded!')
+      setMessage('Default UpNext items added!')
       setTimeout(() => setMessage(''), 3000)
     })
   }
@@ -99,7 +99,7 @@ export default function DataManagement() {
             disabled={isPending}
             className="bg-bg-white text-text-heading border border-border rounded-full px-5 py-2.5 text-caption font-semibold hover:border-primary disabled:opacity-50 transition-colors"
           >
-            Seed Request Defaults
+            Seed UpNext Defaults
           </button>
         </div>
       </div>

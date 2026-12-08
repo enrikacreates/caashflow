@@ -27,7 +27,7 @@ const NAV_ITEMS = [
   { name: 'Save Goals', href: '/savings',     icon: PiggyBank },
   { name: 'Baseline',   href: '/base-budget', icon: Layers    },
   { name: 'Debt Demo',  href: '/debts',       icon: Hammer    },
-  { name: 'Requests',   href: '/requests',    icon: ListPlus  },
+  { name: 'UpNext',     href: '/upnext',      icon: ListPlus  },
 ]
 
 /* -------------------------------------------------------

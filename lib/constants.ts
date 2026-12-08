@@ -60,6 +60,14 @@ export const DEFAULT_BASE_BUDGET = [
   { name: 'Text Expander', default_amount: 50, due_day: 1, account: 'Owners Comp', priority_category: 'P4: Business | Education', frequency: 'Annually' as const, auto_pay: false, tags: ['business'], notes: 'June' },
 ]
 
+/** How each UpNext status reads on screen. Stored values stay as they were. */
+export const REQUEST_STATUS_LABEL = {
+  requested: 'Up next',
+  approved: 'Planned',
+  purchased: 'Bought',
+  obtained: 'Got it',
+} as const
+
 export const DEFAULT_REQUESTS = [
   { name: 'MPC Live II Retro', amount: 0, priority_category: 'P7: UpNext', status: 'requested' as const, tags: ['music', 'equipment'], notes: '' },
   { name: 'MIIR Mugs', amount: 0, priority_category: 'P7: UpNext', status: 'requested' as const, tags: ['lifestyle'], notes: '' },

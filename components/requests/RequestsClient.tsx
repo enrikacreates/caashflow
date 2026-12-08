@@ -9,6 +9,7 @@ import { formatCurrency, getPillColor, getPriorityColor } from '@/lib/utils'
 import type { BudgetRequest, PriorityCategoryRecord, RequestStatus } from '@/lib/types'
 import RequestFormModal from './RequestFormModal'
 import ManageNamesModal from './ManageNamesModal'
+import { REQUEST_STATUS_LABEL } from '@/lib/constants'
 
 interface Props {
   requests: BudgetRequest[]
@@ -233,7 +234,7 @@ export default function RequestsClient({ requests, categories, activePeriod, fam
     })
   }
 
-  const statusLabel = (s: string) => (s === 'obtained' ? 'Got it' : s)
+  const statusLabel = (s: string) => REQUEST_STATUS_LABEL[s as keyof typeof REQUEST_STATUS_LABEL] ?? s
   // Short "added" label — "1/24/26"
   const addedLabel = (iso: string) => {
     const d = new Date(iso)
@@ -401,7 +402,7 @@ export default function RequestsClient({ requests, categories, activePeriod, fam
             type="text"
             value={quickName}
             onChange={(e) => setQuickName(e.target.value)}
-            placeholder="Quick add — e.g. “Towels for Guests 35” then press Enter"
+            placeholder="Quick add, e.g. “Towels for Guests 35” then press Enter"
             className="w-full bg-bg-white border border-border rounded-full pl-5 pr-14 py-3 text-caption focus:outline-none focus:border-primary transition-colors shadow-card"
           />
           <button
@@ -422,7 +423,7 @@ export default function RequestsClient({ requests, categories, activePeriod, fam
           onClick={() => { setEditItem(null); setModalOpen(true) }}
           className="bg-primary-teal text-text-inverse rounded-full px-5 py-2.5 text-label font-bold hover:opacity-90 transition-opacity"
         >
-          + Add Request
+          + Add to UpNext
         </button>
         <button
           onClick={() => setShowFilters((v) => !v)}

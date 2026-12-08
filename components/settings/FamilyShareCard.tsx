@@ -31,7 +31,7 @@ export default function FamilyShareCard({ name, slug }: { name: string; slug: st
 
   return (
     <div className="bg-bg-white rounded-lg shadow-card p-6">
-      <h2 className="text-h3 font-bold text-text-heading mb-1">Family & Request Link</h2>
+      <h2 className="text-h3 font-bold text-text-heading mb-1">Family & UpNext Link</h2>
       <p className="text-caption text-text-muted mb-4">
         Set your family name to get a shareable link. Anyone with it can add to your Next Buys list — no account needed.
       </p>

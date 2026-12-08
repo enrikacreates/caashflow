@@ -218,7 +218,7 @@ export async function createPriorityCategory(name: string, colorKey: string) {
 
   revalidatePath('/settings')
   revalidatePath('/base-budget')
-  revalidatePath('/requests')
+  revalidatePath('/upnext')
 }
 
 export async function updatePriorityCategory(id: string, name: string, colorKey: string) {
@@ -252,7 +252,7 @@ export async function updatePriorityCategory(id: string, name: string, colorKey:
 
   revalidatePath('/settings')
   revalidatePath('/base-budget')
-  revalidatePath('/requests')
+  revalidatePath('/upnext')
   revalidatePath('/periods')
 }
 
@@ -265,7 +265,7 @@ export async function deletePriorityCategory(id: string) {
 
   revalidatePath('/settings')
   revalidatePath('/base-budget')
-  revalidatePath('/requests')
+  revalidatePath('/upnext')
 }
 
 export async function reorderPriorityCategories(ids: string[]) {

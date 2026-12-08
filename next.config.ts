@@ -1,7 +1,10 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  // Budget Requests became UpNext; old bookmarks still land
+  async redirects() {
+    return [{ source: '/requests', destination: '/upnext', permanent: true }]
+  },
 };
 
 export default nextConfig;

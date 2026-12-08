@@ -16,8 +16,8 @@ export default async function PublicRequestPage({
       <div className="w-full max-w-md">
         <div className="text-center mb-6">
           <img src="/logo.svg" alt="Caashflow" className="h-12 w-auto mx-auto mb-4" />
-          <h1 className="text-h2 font-bold text-text-heading">Add to The {team.name}&apos;s Budget-Request List</h1>
-          <p className="text-caption text-text-muted mt-1">Submit a request — no account needed.</p>
+          <h1 className="text-h2 font-bold text-text-heading">Add to the {team.name}&apos;s UpNext list</h1>
+          <p className="text-caption text-text-muted mt-1">Add an idea for the family. No account needed.</p>
         </div>
         <PublicRequestForm slug={slug} />
       </div>
