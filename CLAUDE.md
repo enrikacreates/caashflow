@@ -1,59 +1,51 @@
 # Caashflow — Claude Project Memory
 
 ## What This App Is
-Budget management system for modern creative/entrepreneurial families. Part of a personal-brand app suite that shares one Supabase project (**theDailyStory**) using **schema-per-app isolation**. Each app is its own repo and its own Postgres schema; they share `auth.users` and one Pro plan. Public-facing apps with different audiences (e.g. Create Space community) get their own Supabase projects.
+Budget management system for modern creative/entrepreneurial families. Used by Enrika's family (Enrika owner, Joshua member).
 
 **Domain:** caashflow.app
-**Studio brand:** TBD (working name: Small Gorilla Creative)
 **Design inspiration:** Not Boring Apps (standalone apps, cohesive brand)
 
 ---
 
-## Tech Stack
-- **Framework:** Next.js 16.1.6 (App Router, Turbopack)
-- **Auth + DB:** Supabase (`@supabase/ssr` v0.8.0, `@supabase/supabase-js` v2.97.0)
-  - **Project:** `theDailyStory` (`bmwpqxsdarevgaznslcz`, us-east-1) — shared with other personal apps (signature_style, magic_list, knowledgenook, storykeepr, speak_up, reachout, workshop_blocks)
-  - **Schema:** `caashflow` (isolated namespace — all tables live here, not `public`)
-  - **Client config:** Supabase JS client is created with `{ db: { schema: 'caashflow' } }` in both `lib/supabase/server.ts` and `lib/supabase/client.ts` so `.from('table_name')` resolves to `caashflow.table_name`
-  - **API exposure:** `caashflow` is added to `pgrst.db_schemas` on the `authenticator` role so PostgREST exposes it (set via `ALTER ROLE authenticator SET pgrst.db_schemas = '...,caashflow'` + `NOTIFY pgrst, 'reload schema'`)
-- **Supabase key env var:** `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY` (not the usual ANON_KEY — this is the newer publishable key format)
-- **Styling:** Tailwind CSS v4
-- **Language:** TypeScript
-- **Deploy:** Vercel
-- **Dev server:** `npm run dev` on port 3000 (use `preview_start` with config `caashflow-dev`)
+## Tech Stack (since 2026-12-08: off Supabase)
+- **Framework:** Next.js 16 (App Router, Turbopack), Tailwind CSS v4, TypeScript
+- **Database:** own Neon Postgres, project `caashflow` (`hidden-sunset-16195418`, Enrika org, us-east-1). Drizzle ORM + `pg` (`lib/db/index.ts` exports `db` and `schema`).
+  - `lib/db/schema.ts` keeps **snake_case** property names, so rows match `lib/types.ts`. Money columns are `mode: 'number'`; timestamps and dates are strings.
+  - Migrations are plain SQL in `drizzle/` (`0000_baseline.sql`, `0001_...`). Apply each to local AND Neon (`npx neonctl connection-string --project-id hidden-sunset-16195418` gives the URL; never print it). Apply to Neon **before** pushing code that uses a new column.
+- **Auth:** Better Auth email/password (`lib/auth.ts`, `/api/auth/[...all]`), password reset via its own Postmark server from hello@caashflow.app. Sign-ups limited by `ALLOW_SIGNUP_EMAILS` (Vercel env).
+- **Media:** Cloudflare R2 (receipts, UpNext images, avatars).
+- **Local dev:** Docker Postgres `caashflow-db` on 127.0.0.1:54930 (`npm run db:local`), a copy of the family data. Never develop against Neon. Dev server port 3220 (`preview_start "caashflow"` from ~/dev launch config).
+- **Deploy:** Vercel, functions pinned to `iad1` (next to Neon). `vercel.json` builds `main` only.
 
 ## Key Conventions
-- Server actions live in `app/actions/` — always `'use server'`, always validate `team_id`
-- Client components in `components/` — named by feature area (e.g. `components/periods/`, `components/settings/`)
-- All DB access goes through Supabase server client (`lib/supabase/server.ts`) — never query directly from client components
-- `getUserTeamId()` in `lib/supabase/helpers.ts` is the standard way to get the current user's team — reuse it everywhere
-- Middleware is in `middleware.ts` (deprecated name — should be `proxy.ts` per Next.js 16 but not yet renamed)
-- Route groups: `app/(dashboard)/` wraps all protected routes — `app/login/` is public
+- Server actions live in `app/actions/`, always `'use server'`.
+- **No RLS on our own DB: the team filter is the guard.** Every query filters by `team_id` from `getUserTeamId()` (reads) or `getWritableTeamId()` (writes; blocks view-only members), both in `lib/session.ts`.
+- `proxy.ts` gates pages on the Better Auth session cookie. Public: /login, /auth/, /api/auth/, /join/, /request/.
+- Client components in `components/`, named by feature area.
 
 ## Database Tables
 | Table | Purpose |
 |-------|---------|
-| `public.teams` | Family/org unit — shared across all theDailyStory apps (`slug` drives the public request link) |
-| `public.team_members` | User ↔ team join (role: owner\|member) |
-| `public.team_app_access` | Per-app grants for non-owner members (full\|read); owners always have access |
+| `user`, `session`, `account`, `verification` | Better Auth |
+| `teams` | The family (`slug` drives the public UpNext link at /request/[slug]) |
+| `team_members` | User ↔ team (role owner\|member, access full\|read). `user_id` null = waiting to sign up; linked by email on first sign-up |
+| `team_invites` | Invite links (/join/[token]); `acceptInvite` in `app/actions/team.ts` |
 | `settings` | Deduction percentages (1:1 with team) |
-| `base_budget_items` | Master expense template (has `debt_id`, `savings_goal_id` FK). Annual bills: `due_month`, `remind_months`, `split_months` (see `lib/annual.ts`). `archived_at` hides a bill going forward |
+| `base_budget_items` | Baseline (master expense template). Annual bills: `due_month`, `remind_months`, `split_months` (see `lib/annual.ts`). `archived_at` hides a bill going forward |
 | `budget_periods` | Pay periods |
-| `period_expenses` | Expenses copied into a period (has `debt_id`, `savings_goal_id` FK) |
-| `period_linked_invoices` | Many-to-many: periods ↔ invoices |
+| `period_expenses` | Expenses copied into a period |
+| `period_linked_invoices` | Many-to-many: periods ↔ invoices (no team_id: scope through the period) |
 | `period_manual_income` | One-off income per period |
-| `invoices` | Income/invoice tracking |
-| `budget_requests` | Wish-list items |
-| `budget_sessions` | Budgeting sittings within a month (tabs on the budget page) |
-| `bill_payments` | Bills paid outside a budget; on the line, or waiting for that month's budget. The line gets `paid_outside`, which budget math skips |
-| `debts` | Debt tracking (balance, interest, payments) |
-| `savings_goals` | Savings goals (purchase 🎯 / fund 🌱 types) |
-| `accounts` | User-defined account categories |
-| `priority_categories` | User-defined priority categories with colors |
+| `invoices` | Income tracking |
+| `budget_requests` | **UpNext** items (planned spending; never framed as asks). Statuses requested/approved/purchased/obtained read Up next/Planned/Bought/Got it. Got it or `archived_at` = tucked in Archived |
+| `budget_sessions` | Budgeting sittings within a month |
+| `bill_payments` | Bills paid outside a budget |
+| `debts`, `savings_goals` | Debt and savings tracking |
+| `accounts`, `priority_categories` | User-defined lists |
+| `user_profiles` | Per-user profile (user_id = Better Auth id) |
 
-**RLS:** Enabled on all tables. Every caashflow table is keyed by `team_id` → `public.teams`. Reads use `caashflow.user_team_ids()`, writes use `caashflow.user_full_access_team_ids()` (both wrap `public.user_*_team_ids('caashflow')`).
-**Provisioning:** No `auth.users` trigger (shared auth; `on_auth_user_created` belongs to another app, never drop it). `getUserTeamId()` reuses the user's existing team from any app, or calls `caashflow.provision_team_for_current_user()` which creates one and seeds settings.
-**History:** households were migrated to teams on 2026-09-24 (`supabase/migrations/household_to_team.sql`); the Noonans household was folded into the owner's existing "My Team".
+**Old Supabase data:** the `caashflow` schema on theDailyStory Supabase is a read-only backup until about 2027-01-08, then drop it (ask Enrika first). Move playbook: `~/dev/NEON-MOVE.md`.
 
 ## Incoming Caashflow (Invoices) Feature
 - **Route:** `/invoices` (also accessible at `/cashflow` — both render the same `InvoicesClient`)
@@ -102,10 +94,8 @@ Budget management system for modern creative/entrepreneurial families. Part of a
 
 ## Known Issues / Tech Debt
 - `app/actions/periods.ts` and `app/actions/period-expenses.ts` have duplicate exports — consolidate into `period-expenses.ts` (it has proper `household_id` validation)
-- `middleware.ts` should be renamed to `proxy.ts` (Next.js 16 deprecation warning)
 - ~~Accounts and priority categories are hardcoded in `lib/constants.ts`~~ → ✅ Now DB-driven (accounts + priority_categories tables)
-- **Old Caashflow Supabase project** (`aqaenyxnpwkawdjvkkhk`) is **paused** — left as a read-only backup of the pre-consolidation DB. Safe to delete once you're confident theDailyStory migration is solid. Contains: 1 household, 2 members, 50 base_budget_items, 2 periods, 100 period_expenses (all copied to `caashflow` schema on theDailyStory with UUIDs preserved).
-- **`supabase/schema.sql` + `supabase/migrations/*.sql`** are now historical — migrations going forward should be applied to theDailyStory's `caashflow` schema directly via MCP `apply_migration` or the Supabase dashboard.
+- `supabase/` holds historical SQL from the Supabase era; new migrations go in `drizzle/`.
 
 ## Deployment
 - **Production URL:** caashflow.app (hosted on Vercel)
@@ -141,7 +131,7 @@ Budget management system for modern creative/entrepreneurial families. Part of a
 16. Mobile / PWA
 
 ## Important Notes for Agents
-- Always run the dev server via `preview_start "caashflow-dev"` before testing UI changes
+- Always run the dev server via `preview_start "caashflow"` before testing UI changes
 - Use `preview_logs` to check for server errors after edits
 - Use `preview_screenshot` or `preview_snapshot` to verify visual changes
 - The user is a designer — don't make unsanctioned visual changes without checking first

@@ -2,12 +2,13 @@
 
 import { useState, useEffect, useMemo, useOptimistic, useRef, useTransition } from 'react'
 import Link from 'next/link'
-import { ShoppingCart, LayoutGrid, List, ImagePlus, SlidersHorizontal, Mic, Trash2, Share2, Archive, ChevronRight } from 'lucide-react'
+import { ShoppingCart, LayoutGrid, List, SlidersHorizontal, Mic, Trash2, Share2, Archive, ChevronRight } from 'lucide-react'
 import { deleteBudgetRequest, setRequestStatus, allocateRequestToPeriod, quickAddRequest, archiveRequest, restoreRequest } from '@/app/actions/requests'
 import { notifyError, notifyUndo } from '@/lib/toast'
 import { formatCurrency, getPillColor, getPriorityColor } from '@/lib/utils'
 import type { BudgetRequest, PriorityCategoryRecord, RequestStatus } from '@/lib/types'
 import RequestFormModal from './RequestFormModal'
+import UpNextPlaceholder from './UpNextPlaceholder'
 import ManageNamesModal from './ManageNamesModal'
 import { REQUEST_STATUS_LABEL } from '@/lib/constants'
 
@@ -288,9 +289,7 @@ export default function RequestsClient({ requests, categories, activePeriod, fam
       {req.image_url ? (
         <img src={req.image_url} alt="" className="w-full h-40 object-cover" />
       ) : (
-        <div className="w-full h-28 bg-surface-gray flex items-center justify-center text-text-muted/40">
-          <ImagePlus size={28} />
-        </div>
+        <UpNextPlaceholder seed={req.id} name={req.name} className="w-full h-28 block" />
       )}
       <div className="p-5 flex flex-col flex-1">
         <div className="flex items-start justify-between gap-2 mb-2">
@@ -376,7 +375,7 @@ export default function RequestsClient({ requests, categories, activePeriod, fam
     >
       {req.image_url
         ? <img src={req.image_url} alt="" className="w-12 h-12 rounded object-cover shrink-0" />
-        : <div className="w-12 h-12 rounded bg-surface-gray shrink-0" />}
+        : <UpNextPlaceholder seed={req.id} name={req.name} className="w-12 h-12 rounded shrink-0" />}
       <div className="flex-1 min-w-0">
         <span className="text-caption font-semibold text-text-heading truncate block">{req.name}</span>
         <div className="text-[11px] text-text-muted truncate">
