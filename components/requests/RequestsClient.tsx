@@ -2,9 +2,9 @@
 
 import { useState, useEffect, useMemo, useOptimistic, useRef, useTransition } from 'react'
 import Link from 'next/link'
-import { ShoppingCart, LayoutGrid, List, ImagePlus, SlidersHorizontal, Mic, Trash2, Share2 } from 'lucide-react'
-import { deleteBudgetRequest, setRequestStatus, allocateRequestToPeriod, quickAddRequest } from '@/app/actions/requests'
-import { notifyError } from '@/lib/toast'
+import { ShoppingCart, LayoutGrid, List, ImagePlus, SlidersHorizontal, Mic, Trash2, Share2, Archive, ChevronRight } from 'lucide-react'
+import { deleteBudgetRequest, setRequestStatus, allocateRequestToPeriod, quickAddRequest, archiveRequest, restoreRequest } from '@/app/actions/requests'
+import { notifyError, notifyUndo } from '@/lib/toast'
 import { formatCurrency, getPillColor, getPriorityColor } from '@/lib/utils'
 import type { BudgetRequest, PriorityCategoryRecord, RequestStatus } from '@/lib/types'
 import RequestFormModal from './RequestFormModal'
@@ -39,6 +39,9 @@ function priorityCode(name: string): string {
   return (m ? m[0] : name.split(':')[0]).replace(/\s+/g, '').toUpperCase().slice(0, 3)
 }
 
+/** Got it items and set-aside items live in the tucked Archived list, not the main one. */
+const isArchived = (r: BudgetRequest) => r.status === 'obtained' || !!r.archived_at
+
 const defaultDir = (key: SortKey): 'asc' | 'desc' => (key === 'amount' || key === 'recent' ? 'desc' : 'asc')
 
 export default function RequestsClient({ requests, categories, activePeriod, familyShare }: Props) {
@@ -54,12 +57,16 @@ export default function RequestsClient({ requests, categories, activePeriod, fam
   // Optimistic mirror — deletes drop instantly, status pills flip instantly.
   const [optRequests, applyRequestsOpt] = useOptimistic(
     requests,
-    (state: BudgetRequest[], u: { kind: 'delete'; id: string } | { kind: 'status'; id: string; status: RequestStatus }) => {
+    (state: BudgetRequest[], u: { kind: 'delete' | 'archive' | 'restore'; id: string } | { kind: 'status'; id: string; status: RequestStatus }) => {
       if (u.kind === 'delete') return state.filter((r) => r.id !== u.id)
-      return state.map((r) => (r.id === u.id ? { ...r, status: u.status } : r))
+      if (u.kind === 'archive') return state.map((r) => (r.id === u.id ? { ...r, archived_at: new Date().toISOString() } : r))
+      if (u.kind === 'restore') return state.map((r) => (r.id === u.id ? { ...r, archived_at: null, status: r.status === 'obtained' ? 'requested' : r.status } : r))
+      if (u.kind === 'status') return state.map((r) => (r.id === u.id ? { ...r, status: u.status } : r))
+      return state
     }
   )
   const [groupByPerson, setGroupByPerson] = useState(false)
+  const [archiveOpen, setArchiveOpen] = useState(false)
   const [view, setView] = useState<'card' | 'list'>('card')
   const [quickName, setQuickName] = useState('')
   const [manageOpen, setManageOpen] = useState(false)
@@ -154,7 +161,7 @@ export default function RequestsClient({ requests, categories, activePeriod, fam
   const forWhoOptions = useMemo(() => [...new Set(['Home', 'Family', 'Guests', 'Giving', ...people])], [people])
   const tagOptions = useMemo(() => [...new Set(optRequests.flatMap((r) => r.tags ?? []))].sort(), [optRequests])
 
-  const filtered = useMemo(() => {
+  const matching = useMemo(() => {
     let list = [...optRequests]
     if (search.trim()) {
       const q = search.toLowerCase()
@@ -165,7 +172,6 @@ export default function RequestsClient({ requests, categories, activePeriod, fam
           (r.tags ?? []).some((t) => t.toLowerCase().includes(q))
       )
     }
-    if (statusFilter !== 'all') list = list.filter((r) => r.status === statusFilter)
     if (personFilter !== 'all') list = list.filter((r) => (r.requested_for ?? '') === personFilter)
     const mul = sortDir === 'asc' ? 1 : -1
     list.sort((a, b) => {
@@ -176,7 +182,13 @@ export default function RequestsClient({ requests, categories, activePeriod, fam
       return (a.priority_category ?? 'Z').localeCompare(b.priority_category ?? 'Z') * mul
     })
     return list
-  }, [optRequests, search, statusFilter, personFilter, sortKey, sortDir])
+  }, [optRequests, search, personFilter, sortKey, sortDir])
+
+  const filtered = useMemo(
+    () => matching.filter((r) => !isArchived(r) && (statusFilter === 'all' || r.status === statusFilter)),
+    [matching, statusFilter]
+  )
+  const archivedItems = useMemo(() => matching.filter(isArchived), [matching])
 
   const grouped = useMemo(() => {
     if (!groupByPerson) return null
@@ -216,10 +228,30 @@ export default function RequestsClient({ requests, categories, activePeriod, fam
     })
   }
 
-  const setStatus = (id: string, status: RequestStatus) =>
+  // Got it tucks the item into Archived; Undo puts it back as it was
+  const gotIt = (req: BudgetRequest) =>
     startTransition(async () => {
-      applyRequestsOpt({ kind: 'status', id, status })
-      try { await setRequestStatus(id, status) }
+      applyRequestsOpt({ kind: 'status', id: req.id, status: 'obtained' })
+      try {
+        await setRequestStatus(req.id, 'obtained')
+        notifyUndo(`Got it: ${req.name}. Moved to Archived`, () => startTransition(() => setRequestStatus(req.id, req.status)))
+      } catch { notifyError() }
+    })
+
+  // One tap, no confirm: archiving is reversible (Undo, or Restore in Archived below)
+  const archive = (req: BudgetRequest) =>
+    startTransition(async () => {
+      applyRequestsOpt({ kind: 'archive', id: req.id })
+      try {
+        await archiveRequest(req.id)
+        notifyUndo(`Archived ${req.name}`, () => startTransition(() => restoreRequest(req.id)))
+      } catch { notifyError() }
+    })
+
+  const restore = (req: BudgetRequest) =>
+    startTransition(async () => {
+      applyRequestsOpt({ kind: 'restore', id: req.id })
+      try { await restoreRequest(req.id) }
       catch { notifyError() }
     })
 
@@ -291,7 +323,7 @@ export default function RequestsClient({ requests, categories, activePeriod, fam
           )}
         </div>
 
-        {activePeriod && req.status !== 'purchased' && (
+        {activePeriod && req.status !== 'purchased' && !isArchived(req) && (
           <button
             onClick={(e) => { e.stopPropagation(); handleAllocate(req) }}
             disabled={isPending}
@@ -303,12 +335,15 @@ export default function RequestsClient({ requests, categories, activePeriod, fam
 
         <div className="flex items-center justify-between gap-2 pt-3 mt-3 border-t border-border">
           <div className="flex items-center gap-3">
-            {req.status === 'obtained' ? (
-              <button onClick={(e) => { e.stopPropagation(); setStatus(req.id, 'requested') }} disabled={isPending} className="whitespace-nowrap text-caption text-text-muted hover:text-text-heading font-semibold transition-colors">↩ Reopen</button>
+            {isArchived(req) ? (
+              <button onClick={(e) => { e.stopPropagation(); restore(req) }} disabled={isPending} className="whitespace-nowrap text-caption text-text-muted hover:text-text-heading font-semibold transition-colors">↩ Restore</button>
             ) : (
-              <button onClick={(e) => { e.stopPropagation(); setStatus(req.id, 'obtained') }} disabled={isPending} className="whitespace-nowrap bg-success/10 text-success rounded-full px-3 py-1 text-caption font-bold hover:bg-success/20 disabled:opacity-50 transition-colors">✓ Got it</button>
+              <button onClick={(e) => { e.stopPropagation(); gotIt(req) }} disabled={isPending} className="whitespace-nowrap bg-success/10 text-success rounded-full px-3 py-1 text-caption font-bold hover:bg-success/20 disabled:opacity-50 transition-colors">✓ Got it</button>
             )}
             <button onClick={(e) => { e.stopPropagation(); setEditItem(req); setModalOpen(true) }} className="text-caption text-text-muted font-semibold hover:text-text-heading transition-colors">Edit</button>
+            {!isArchived(req) && (
+              <button onClick={(e) => { e.stopPropagation(); archive(req) }} disabled={isPending} aria-label="Archive" title="Archive" className="text-text-muted hover:text-text-heading transition-colors disabled:opacity-50"><Archive size={15} /></button>
+            )}
             <button onClick={(e) => { e.stopPropagation(); handleDelete(req.id, req.name) }} disabled={isPending} aria-label="Delete" title="Delete" className="text-text-muted hover:text-warning transition-colors disabled:opacity-50"><Trash2 size={15} /></button>
           </div>
           {req.status !== 'requested' && (
@@ -364,15 +399,18 @@ export default function RequestsClient({ requests, categories, activePeriod, fam
         <button onClick={(e) => { e.stopPropagation(); cycleStatus(req) }} disabled={isPending} title="Change status" className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${statusColor(req.status)}`}>{statusLabel(req.status)}</button>
       </div>
       <div className="w-[248px] shrink-0 flex items-center justify-end gap-2 whitespace-nowrap">
-        {activePeriod && req.status !== 'purchased' && (
+        {activePeriod && req.status !== 'purchased' && !isArchived(req) && (
           <button onClick={(e) => { e.stopPropagation(); handleAllocate(req) }} disabled={isPending} title={`Add to ${activePeriod.period_name}`} className="bg-primary-teal/10 text-primary rounded-full px-3 py-1 text-caption font-bold hover:bg-primary-teal/20 disabled:opacity-50 transition-colors">+ Add</button>
         )}
-        {req.status === 'obtained' ? (
-          <button onClick={(e) => { e.stopPropagation(); setStatus(req.id, 'requested') }} disabled={isPending} className="text-caption text-text-muted hover:text-text-heading font-semibold transition-colors">↩ Reopen</button>
+        {isArchived(req) ? (
+          <button onClick={(e) => { e.stopPropagation(); restore(req) }} disabled={isPending} className="text-caption text-text-muted hover:text-text-heading font-semibold transition-colors">↩ Restore</button>
         ) : (
-          <button onClick={(e) => { e.stopPropagation(); setStatus(req.id, 'obtained') }} disabled={isPending} className="bg-success/10 text-success rounded-full px-3 py-1 text-caption font-bold hover:bg-success/20 disabled:opacity-50 transition-colors">✓ Got it</button>
+          <button onClick={(e) => { e.stopPropagation(); gotIt(req) }} disabled={isPending} className="bg-success/10 text-success rounded-full px-3 py-1 text-caption font-bold hover:bg-success/20 disabled:opacity-50 transition-colors">✓ Got it</button>
         )}
         <button onClick={(e) => { e.stopPropagation(); setEditItem(req); setModalOpen(true) }} className="text-caption text-text-muted font-semibold hover:text-text-heading transition-colors">Edit</button>
+        {!isArchived(req) && (
+          <button onClick={(e) => { e.stopPropagation(); archive(req) }} disabled={isPending} className="text-caption text-text-muted font-semibold hover:text-text-heading transition-colors">Archive</button>
+        )}
         <button onClick={(e) => { e.stopPropagation(); handleDelete(req.id, req.name) }} disabled={isPending} className="text-caption text-text-muted hover:text-warning font-semibold transition-colors">Delete</button>
       </div>
     </div>
@@ -516,7 +554,7 @@ export default function RequestsClient({ requests, categories, activePeriod, fam
           />
           <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className={selectClass}>
             <option value="all">All statuses</option>
-            {STATUSES.map((s) => <option key={s} value={s}>{statusLabel(s)}</option>)}
+            {STATUSES.filter((s) => s !== 'obtained').map((s) => <option key={s} value={s}>{statusLabel(s)}</option>)}
           </select>
           {people.length > 0 && (
             <select value={personFilter} onChange={(e) => setPersonFilter(e.target.value)} className={selectClass}>
@@ -543,7 +581,7 @@ export default function RequestsClient({ requests, categories, activePeriod, fam
       {filtered.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-16 text-text-muted gap-3">
           <ShoppingCart size={40} className="opacity-30" />
-          <p className="text-body">{requests.length === 0 ? 'No requests yet — add your first one!' : 'Nothing matches your filters.'}</p>
+          <p className="text-body">{requests.length === 0 ? 'Nothing up next yet. Add your first one!' : 'Nothing matches your filters.'}</p>
         </div>
       ) : grouped ? (
         <div className="space-y-8">
@@ -556,6 +594,23 @@ export default function RequestsClient({ requests, categories, activePeriod, fam
         </div>
       ) : (
         renderItems(filtered)
+      )}
+
+      {/* Got it and set-aside items, tucked away until you want them */}
+      {archivedItems.length > 0 && (
+        <div className="mt-10">
+          <button
+            type="button"
+            onClick={() => setArchiveOpen((o) => !o)}
+            aria-expanded={archiveOpen}
+            className="inline-flex items-center gap-2 text-text-muted hover:text-text-heading transition-colors"
+          >
+            <ChevronRight size={18} className={`transition-transform ${archiveOpen ? 'rotate-90' : ''}`} aria-hidden="true" />
+            <span className="text-h3 font-bold">Archived</span>
+            <span className="text-caption font-medium">({archivedItems.length}) · got it or set aside</span>
+          </button>
+          {archiveOpen && <div className="mt-4">{renderItems(archivedItems)}</div>}
+        </div>
       )}
 
       {modalOpen && (

@@ -354,6 +354,7 @@ export const budget_requests = pgTable("budget_requests", {
 	requested_for: text(),
 	image_url: text(),
 	url: text(),
+	archived_at: timestamp({ withTimezone: true, mode: 'string' }),
 }, (table) => [
 	index("idx_caashflow_budget_requests_team").using("btree", table.team_id.asc().nullsLast().op("uuid_ops")),
 	foreignKey({

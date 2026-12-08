@@ -4,7 +4,7 @@ import { db, schema } from '@/lib/db'
 import type { BudgetRequest } from '@/lib/types'
 import { getUserTeamId, getWritableTeamId } from '@/lib/session'
 import { revalidatePath } from 'next/cache'
-import { and, arrayContains, asc, desc, eq, ne } from 'drizzle-orm'
+import { and, arrayContains, asc, desc, eq, ne, sql } from 'drizzle-orm'
 import { S3Client, PutObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3'
 
 const { budget_requests, budget_periods, period_expenses, teams } = schema
@@ -205,6 +205,31 @@ export async function setRequestStatus(id: string, status: string) {
   await db
     .update(budget_requests)
     .set({ status, updated_at: new Date().toISOString() })
+    .where(and(eq(budget_requests.id, id), eq(budget_requests.team_id, teamId)))
+  revalidatePath('/upnext')
+}
+
+/** Tuck an UpNext item away without deleting it. */
+export async function archiveRequest(id: string) {
+  const teamId = await getWritableTeamId()
+  const now = new Date().toISOString()
+  await db
+    .update(budget_requests)
+    .set({ archived_at: now, updated_at: now })
+    .where(and(eq(budget_requests.id, id), eq(budget_requests.team_id, teamId)))
+  revalidatePath('/upnext')
+}
+
+/** Bring an item back to the list. A Got it item comes back as Up next. */
+export async function restoreRequest(id: string) {
+  const teamId = await getWritableTeamId()
+  await db
+    .update(budget_requests)
+    .set({
+      archived_at: null,
+      status: sql`case when ${budget_requests.status} = 'obtained' then 'requested' else ${budget_requests.status} end`,
+      updated_at: new Date().toISOString(),
+    })
     .where(and(eq(budget_requests.id, id), eq(budget_requests.team_id, teamId)))
   revalidatePath('/upnext')
 }

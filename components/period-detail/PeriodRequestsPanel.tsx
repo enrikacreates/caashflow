@@ -76,7 +76,7 @@ export default function PeriodRequestsPanel({
     const q = search.trim().toLowerCase()
     let list = [...requests]
     if (q) list = list.filter((r) => `${r.name} ${r.requested_for ?? ''} ${r.notes ?? ''}`.toLowerCase().includes(q))
-    if (statusFilter === 'active') list = list.filter((r) => r.status !== 'obtained')
+    if (statusFilter === 'active') list = list.filter((r) => r.status !== 'obtained' && !r.archived_at)
     else if (statusFilter !== 'all') list = list.filter((r) => r.status === statusFilter)
     if (personFilter !== 'all') list = list.filter((r) => (r.requested_for ?? '') === personFilter)
     const mul = sortDir === 'asc' ? 1 : -1
@@ -113,6 +113,7 @@ export default function PeriodRequestsPanel({
           requested_for: null,
           priority_category: 'P7: UpNext',
           status: 'requested',
+          archived_at: null,
           notes: null,
           url: null,
           image_url: null,

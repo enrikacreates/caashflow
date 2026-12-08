@@ -276,6 +276,8 @@ export interface BudgetRequest {
   requested_for: string | null
   image_url: string | null
   url: string | null
+  /** Set aside without deleting; Got it items count as archived too */
+  archived_at: string | null
   created_at: string
   updated_at: string
 }
