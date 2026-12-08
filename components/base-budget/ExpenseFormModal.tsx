@@ -245,7 +245,8 @@ export default function ExpenseFormModal({
             <textarea name="notes" rows={2} defaultValue={d?.notes || ''} className={inputClass + ' resize-y'} />
           </div>
 
-          <div className="flex items-center justify-end gap-3 pt-2">
+          {/* Save stays in view at the bottom, however long the form */}
+          <div className="flex items-center justify-end gap-3 sticky bottom-0 z-10 -mx-6 -mb-6 px-6 py-4 bg-bg-white border-t border-text-muted/15 rounded-b-lg">
             {editItem && (
               <button type="button" onClick={handleArchive} className="mr-auto text-caption font-semibold text-text-muted hover:text-warning transition-colors">
                 Archive

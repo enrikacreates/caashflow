@@ -400,7 +400,8 @@ export default function PeriodExpenseEditModal({
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-3 pt-2">
+          {/* Save stays in view at the bottom, however long the form */}
+          <div className="flex items-center justify-between gap-3 sticky bottom-0 z-10 -mx-6 -mb-6 px-6 py-4 bg-bg-white border-t border-text-muted/15 rounded-b-lg">
             {quick ? (
               <Link
                 href={`/periods/${expense.period_id}`}
