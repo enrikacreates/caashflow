@@ -43,7 +43,7 @@ import {
 } from '@/app/actions/period-expenses'
 import { smallConfetti, bigConfetti } from '@/lib/confetti'
 import { notifyError, notifyUndo } from '@/lib/toast'
-import { formatCurrency, formatDate, getOwedAmount, getPriorityPill } from '@/lib/utils'
+import { formatCurrency, formatDate, getOwedAmount, getPriorityPill, linkHref } from '@/lib/utils'
 import BudgetSummaryBar from '@/components/dashboard/BudgetSummaryBar'
 import { calculateDeductions, getDeductionBases, DEDUCTION_KEYS, calculatePayNowTotal, calculateAccountTransferDetail, getDeductionAccountAllocations, getBudgetedAmount, isFullyPaid, calculatePeriodPaymentSummary, getSpentSoFar } from '@/lib/calculations'
 import type { DeductionMode } from '@/lib/calculations'
@@ -2848,9 +2848,9 @@ function ExpenseRow({
             ) : (
               <span className="text-caption font-medium text-text-heading">{expenseLabel(expense)}</span>
             )}
-            {expense.pay_url && (
+            {linkHref(expense.pay_url) && (
               <a
-                href={expense.pay_url}
+                href={linkHref(expense.pay_url)!}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-[10px] text-primary ml-1 font-bold hover:underline"

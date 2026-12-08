@@ -40,7 +40,7 @@ export async function createBaseBudgetItem(formData: FormData) {
     frequency: formData.get('frequency') as string || 'Monthly',
     auto_pay: formData.get('auto_pay') === 'on',
     track_spending: formData.get('track_spending') === 'on',
-    pay_url: formData.get('pay_url') as string || null,
+    pay_url: (formData.get('pay_url') as string || '').trim() || null,
     notes: formData.get('notes') as string || null,
     tags: (formData.get('tags') as string || '').split(',').map(t => t.trim()).filter(Boolean),
     due_month: formInt(formData, 'due_month'),
@@ -86,7 +86,7 @@ export async function createBaseItemFromExpense(formData: FormData, expenseId: s
     frequency: formData.get('frequency') as string || 'Monthly',
     auto_pay: formData.get('auto_pay') === 'on',
     track_spending: formData.get('track_spending') === 'on',
-    pay_url: formData.get('pay_url') as string || null,
+    pay_url: (formData.get('pay_url') as string || '').trim() || null,
     notes: formData.get('notes') as string || null,
     tags: (formData.get('tags') as string || '').split(',').map(t => t.trim()).filter(Boolean),
     due_month: formInt(formData, 'due_month'),
@@ -130,7 +130,7 @@ export async function updateBaseBudgetItem(formData: FormData) {
     frequency: formData.get('frequency') as string || 'Monthly',
     auto_pay: formData.get('auto_pay') === 'on',
     track_spending: formData.get('track_spending') === 'on',
-    pay_url: formData.get('pay_url') as string || null,
+    pay_url: (formData.get('pay_url') as string || '').trim() || null,
     notes: formData.get('notes') as string || null,
     tags: (formData.get('tags') as string || '').split(',').map(t => t.trim()).filter(Boolean),
     due_month: formInt(formData, 'due_month'),
@@ -147,7 +147,18 @@ export async function updateBaseBudgetItem(formData: FormData) {
 
   if (error) throw new Error(`Failed to update base budget item: ${error.message}`)
 
+  // The pay link follows the bill into budgets already made, on lines not yet settled.
+  // Only the link: amounts and everything money-related on those lines stay as they are.
+  await supabase
+    .from('period_expenses')
+    .update({ pay_url: updates.pay_url?.trim() || null, updated_at: new Date().toISOString() })
+    .eq('team_id', teamId)
+    .eq('base_item_id', id)
+    .eq('is_complete', false)
+    .eq('cleared', false)
+
   revalidatePath('/base-budget')
+  revalidatePath('/periods', 'layout')
   revalidatePath('/')
 }
 

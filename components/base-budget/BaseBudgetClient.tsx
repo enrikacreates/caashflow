@@ -8,7 +8,7 @@ import { restoreBaseItem, deleteBaseBudgetItem, resetBaseBudgetToDefaults, setBa
 import { startDragReorder } from '@/lib/dragReorder'
 import DotCorner from '@/components/ui/DotCorner'
 import { notifyError } from '@/lib/toast'
-import { formatCurrency, getPriorityColor } from '@/lib/utils'
+import { formatCurrency, getPriorityColor, linkHref } from '@/lib/utils'
 import type { BaseBudgetItem, Frequency, Account, PriorityCategoryRecord } from '@/lib/types'
 import ExpenseFormModal from './ExpenseFormModal'
 
@@ -239,6 +239,17 @@ export default function BaseBudgetClient({ items, archivedItems, accounts, categ
                         <span className="text-caption font-medium text-text-heading underline decoration-dotted decoration-text-muted underline-offset-4">
                           {item.name}
                         </span>
+                        {linkHref(item.pay_url) && (
+                          <a
+                            href={linkHref(item.pay_url)!}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="text-[10px] text-primary ml-1.5 font-bold hover:underline whitespace-nowrap"
+                          >
+                            PAY →
+                          </a>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-caption font-bold text-text-heading">{formatCurrency(item.default_amount)}</td>
                       <td className="px-4 py-3 text-caption text-text-muted">{item.due_day || '—'}</td>

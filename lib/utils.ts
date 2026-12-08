@@ -115,3 +115,10 @@ export function getEffectiveAmount(expense: {
 }): number {
   return getOwedAmount(expense)
 }
+
+/** A pay link as typed ("pge.com/pay") made clickable: adds https:// when no scheme is given. */
+export function linkHref(url: string | null | undefined): string | null {
+  const u = (url ?? '').trim()
+  if (!u) return null
+  return /^[a-z][a-z0-9+.-]*:/i.test(u) ? u : `https://${u}`
+}
