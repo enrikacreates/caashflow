@@ -1,146 +1,121 @@
 'use server'
 
-import { createClient } from '@/lib/supabase/server'
-import { getUserTeamId, getAuthUser } from '@/lib/supabase/helpers'
+import { and, asc, count, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm'
+import { db, schema } from '@/lib/db'
+import { getUserTeamId, getWritableTeamId, getAuthUser } from '@/lib/session'
 import { DEFAULT_BASE_BUDGET, DEFAULT_REQUESTS } from '@/lib/constants'
 import { revalidatePath } from 'next/cache'
+
+const { team_members, team_invites, teams } = schema
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** The signed-in user's membership row in a team (role + access), or null. */
+async function getMembership(teamId: string, userId: string) {
+  const [row] = await db
+    .select({ id: team_members.id, role: team_members.role, access: team_members.access })
+    .from(team_members)
+    .where(and(eq(team_members.team_id, teamId), eq(team_members.user_id, userId)))
+    .limit(1)
+  return row ?? null
+}
 
 // ── Member Management ──────────────────────────────────────────────────────
 
 export async function getTeamMembers() {
-  const supabase = await createClient()
   const teamId = await getUserTeamId()
 
-  const { data, error } = await supabase.schema('public')
-    .from('team_members')
-    .select('*')
-    .eq('team_id', teamId)
-    .order('created_at', { ascending: true })
+  const rows = await db
+    .select()
+    .from(team_members)
+    .where(eq(team_members.team_id, teamId))
+    .orderBy(asc(team_members.created_at))
 
-  if (error) throw new Error(`Failed to fetch members: ${error.message}`)
-  return data
+  // user_id is null for someone invited or migrated who hasn't signed up yet; the
+  // members list types it as a string, so they come through as '' (never "you").
+  return rows.map((m) => ({ ...m, user_id: m.user_id ?? '', role: m.role as 'owner' | 'member' }))
 }
 
+// Per-member access used to live in the cross-app team_app_access table; it is now
+// team_members.access. The old row shape is kept for callers (app_schema is always caashflow).
 export async function getTeamMemberAppAccess(memberId: string) {
-  const supabase = await createClient()
   const teamId = await getUserTeamId()
 
-  const { data, error } = await supabase.schema('public')
-    .from('team_app_access')
-    .select('*')
-    .eq('team_id', teamId)
-    .eq('member_id', memberId)
+  const rows = await db
+    .select({ team_id: team_members.team_id, member_id: team_members.id, access: team_members.access })
+    .from(team_members)
+    .where(and(eq(team_members.team_id, teamId), eq(team_members.id, memberId)))
 
-  if (error) throw new Error(`Failed to fetch app access: ${error.message}`)
-  return data ?? []
+  return rows.map((r) => ({ ...r, app_schema: 'caashflow', access: r.access as 'full' | 'read' }))
 }
 
 export async function setMemberAppAccess(memberId: string, appSchema: string, access: 'full' | 'read' | null) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
   const user = await getAuthUser()
   if (!user) throw new Error('Not authenticated')
 
   // Verify caller is the owner
-  const { data: self } = await supabase.schema('public')
-    .from('team_members')
-    .select('role')
-    .eq('team_id', teamId)
-    .eq('user_id', user.id)
-    .single()
-
+  const self = await getMembership(teamId, user.id)
   if (!self || self.role !== 'owner') throw new Error('Only the team owner can manage app access')
 
-  if (access === null) {
-    // Remove access (revoke)
-    await supabase.schema('public')
-      .from('team_app_access')
-      .delete()
-      .eq('member_id', memberId)
-      .eq('app_schema', appSchema)
-  } else {
-    // Upsert access grant
-    const { error } = await supabase.schema('public')
-      .from('team_app_access')
-      .upsert(
-        { team_id: teamId, member_id: memberId, app_schema: appSchema, access },
-        { onConflict: 'member_id,app_schema' }
-      )
-    if (error) throw new Error(`Failed to set app access: ${error.message}`)
-  }
+  // There is no "no access" any more: a member is in the family with full or read access.
+  // To take someone out entirely, remove them from the team.
+  if (access === null) throw new Error('To revoke access, remove the member from the team')
+
+  await db
+    .update(team_members)
+    .set({ access })
+    .where(and(eq(team_members.id, memberId), eq(team_members.team_id, teamId)))
 
   revalidatePath('/settings')
 }
 
 export async function generateInviteLink(): Promise<string> {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
   const user = await getAuthUser()
+  if (!user) throw new Error('Not authenticated')
+
+  const self = await getMembership(teamId, user.id)
+  if (!self || self.role !== 'owner') throw new Error('Only the team owner can invite members')
 
   // Expire any existing pending invites for this team
-  await supabase.schema('public')
-    .from('team_invites')
-    .update({ status: 'expired' })
-    .eq('team_id', teamId)
-    .eq('status', 'pending')
+  await db
+    .update(team_invites)
+    .set({ status: 'expired' })
+    .where(and(eq(team_invites.team_id, teamId), eq(team_invites.status, 'pending')))
 
-  const { data, error } = await supabase.schema('public')
-    .from('team_invites')
-    .insert({
-      team_id: teamId,
-      invited_by: user?.id,
-    })
-    .select('token')
-    .single()
+  const [invite] = await db
+    .insert(team_invites)
+    .values({ team_id: teamId, invited_by: user.id })
+    .returning({ token: team_invites.token })
 
-  if (error) throw new Error(`Failed to create invite: ${error.message}`)
-  return data.token
+  if (!invite) throw new Error('Failed to create invite')
+  return invite.token
 }
 
 export async function removeTeamMember(memberId: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
   const user = await getAuthUser()
+  if (!user) throw new Error('Not authenticated')
 
-  const { data: self } = await supabase.schema('public')
-    .from('team_members')
-    .select('id')
-    .eq('team_id', teamId)
-    .eq('user_id', user?.id)
-    .single()
-
+  const self = await getMembership(teamId, user.id)
   if (self?.id === memberId) throw new Error('You cannot remove yourself')
+  if (!self || self.role !== 'owner') throw new Error('Only the team owner can remove members')
 
-  // Remove app access grants first
-  await supabase.schema('public')
-    .from('team_app_access')
-    .delete()
-    .eq('member_id', memberId)
+  await db
+    .delete(team_members)
+    .where(and(eq(team_members.id, memberId), eq(team_members.team_id, teamId)))
 
-  const { error } = await supabase.schema('public')
-    .from('team_members')
-    .delete()
-    .eq('id', memberId)
-    .eq('team_id', teamId)
-
-  if (error) throw new Error(`Failed to remove member: ${error.message}`)
   revalidatePath('/settings')
 }
 
 // ── Team Name + Leave ──────────────────────────────────────────────────
 
 export async function renameTeam(teamId: string, name: string) {
-  const supabase = await createClient()
   const user = await getAuthUser()
   if (!user) throw new Error('Not authenticated')
 
-  const { data: membership } = await supabase.schema('public')
-    .from('team_members')
-    .select('role')
-    .eq('team_id', teamId)
-    .eq('user_id', user.id)
-    .single()
-
+  const membership = await getMembership(teamId, user.id)
   if (!membership || membership.role !== 'owner') {
     throw new Error('Only the team owner can rename it')
   }
@@ -148,89 +123,161 @@ export async function renameTeam(teamId: string, name: string) {
   const trimmed = name.trim()
   if (!trimmed) throw new Error('Name cannot be empty')
 
-  const { error } = await supabase.schema('public')
-    .from('teams')
-    .update({ name: trimmed, updated_at: new Date().toISOString() })
-    .eq('id', teamId)
+  await db
+    .update(teams)
+    .set({ name: trimmed, updated_at: new Date().toISOString() })
+    .where(eq(teams.id, teamId))
 
-  if (error) throw new Error(`Failed to rename team: ${error.message}`)
   revalidatePath('/settings')
 }
 
 export async function leaveTeam(teamId: string) {
-  const supabase = await createClient()
   const user = await getAuthUser()
   if (!user) throw new Error('Not authenticated')
 
-  const { data: membership } = await supabase.schema('public')
-    .from('team_members')
-    .select('id, role')
-    .eq('team_id', teamId)
-    .eq('user_id', user.id)
-    .single()
-
+  const membership = await getMembership(teamId, user.id)
   if (!membership) throw new Error('You are not a member of this team')
   if (membership.role === 'owner') {
     throw new Error('Owners cannot leave their team. Transfer ownership first.')
   }
 
-  // Remove app access grants
-  await supabase.schema('public')
-    .from('team_app_access')
-    .delete()
-    .eq('member_id', membership.id)
+  await db
+    .delete(team_members)
+    .where(and(eq(team_members.id, membership.id), eq(team_members.team_id, teamId)))
 
-  const { error } = await supabase.schema('public')
-    .from('team_members')
-    .delete()
-    .eq('id', membership.id)
-
-  if (error) throw new Error(`Failed to leave team: ${error.message}`)
   revalidatePath('/settings')
 }
 
 export async function getUserTeamsWithNames() {
-  const supabase = await createClient()
   const user = await getAuthUser()
   if (!user) throw new Error('Not authenticated')
 
-  const { data, error } = await supabase.schema('public')
-    .from('team_members')
-    .select('team_id, role, teams(id, name)')
-    .eq('user_id', user.id)
+  const rows = await db
+    .select({ team_id: team_members.team_id, role: team_members.role, name: teams.name })
+    .from(team_members)
+    .leftJoin(teams, eq(teams.id, team_members.team_id))
+    .where(eq(team_members.user_id, user.id))
 
-  if (error) throw new Error(`Failed to fetch teams: ${error.message}`)
-  return (data ?? []).map((m) => ({
+  return rows.map((m) => ({
     team_id: m.team_id,
     role: m.role as 'owner' | 'member',
-    name: (m.teams as unknown as { id: string; name: string } | null)?.name ?? 'Unnamed',
+    name: m.name ?? 'Unnamed',
   }))
 }
 
 // ── Invite Validation (used by join page) ─────────────────────────
 
+/** A pending, unexpired invite by token (works signed out), or null. */
+async function findValidInvite(token: string) {
+  if (!UUID_RE.test(token)) return null
+  const [invite] = await db
+    .select({
+      id: team_invites.id,
+      status: team_invites.status,
+      expires_at: team_invites.expires_at,
+      team_id: team_invites.team_id,
+      team_name: teams.name,
+    })
+    .from(team_invites)
+    .leftJoin(teams, eq(teams.id, team_invites.team_id))
+    .where(eq(team_invites.token, token))
+    .limit(1)
+
+  if (!invite) return null
+  if (invite.status !== 'pending') return null
+  if (new Date(invite.expires_at) < new Date()) return null
+  return invite
+}
+
 export async function getInviteDetails(token: string) {
-  const supabase = await createClient()
-
-  const { data, error } = await supabase.schema('public')
-    .from('team_invites')
-    .select('id, status, expires_at, team_id, teams(name)')
-    .eq('token', token)
-    .single()
-
-  if (error || !data) return null
-  if (data.status !== 'pending') return null
-  if (new Date(data.expires_at) < new Date()) return null
+  const invite = await findValidInvite(token)
+  if (!invite) return null
 
   return {
-    teamName: (data.teams as unknown as { name: string } | null)?.name ?? 'Your household',
+    teamName: invite.team_name ?? 'Your household',
     token,
   }
 }
 
+/**
+ * Join the family behind an invite link. Called from the login page right after
+ * sign-in or sign-up.
+ */
+export async function acceptInvite(token: string): Promise<{ ok: true; teamId: string } | { error: string }> {
+  const user = await getAuthUser()
+  if (!user) return { error: 'Not authenticated' }
+
+  const invite = await findValidInvite(token)
+  if (!invite) return { error: 'This invite link is invalid, already used, or has expired.' }
+  const teamId = invite.team_id
+
+  await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({ id: team_members.id })
+      .from(team_members)
+      .where(and(eq(team_members.team_id, teamId), eq(team_members.user_id, user.id)))
+      .limit(1)
+
+    if (!existing) {
+      // Someone added to the family before signing up has a row with no user yet: claim it
+      const [pending] = await tx
+        .select({ id: team_members.id })
+        .from(team_members)
+        .where(and(
+          eq(team_members.team_id, teamId),
+          isNull(team_members.user_id),
+          sql`lower(${team_members.email}) = lower(${user.email})`,
+        ))
+        .limit(1)
+
+      if (pending) {
+        await tx
+          .update(team_members)
+          .set({ user_id: user.id, display_name: sql`coalesce(${team_members.display_name}, ${user.name})` })
+          .where(eq(team_members.id, pending.id))
+      } else {
+        await tx.insert(team_members).values({
+          team_id: teamId,
+          user_id: user.id,
+          role: 'member',
+          access: 'full',
+          email: user.email,
+          display_name: user.name,
+        })
+      }
+
+      // getUserTeamId hands a new sign-up an empty family of their own, and it picks the
+      // earliest membership. Drop that empty solo membership so the invited family sticks.
+      const others = await tx
+        .select({ id: team_members.id, team_id: team_members.team_id })
+        .from(team_members)
+        .where(and(
+          eq(team_members.user_id, user.id),
+          eq(team_members.role, 'owner'),
+          ne(team_members.team_id, teamId),
+        ))
+      for (const m of others) {
+        const [members] = await tx.select({ n: count() }).from(team_members).where(eq(team_members.team_id, m.team_id))
+        const [items] = await tx.select({ n: count() }).from(schema.base_budget_items).where(eq(schema.base_budget_items.team_id, m.team_id))
+        const [periods] = await tx.select({ n: count() }).from(schema.budget_periods).where(eq(schema.budget_periods.team_id, m.team_id))
+        if (members.n === 1 && items.n === 0 && periods.n === 0) {
+          await tx.delete(team_members).where(eq(team_members.id, m.id))
+        }
+      }
+    }
+
+    await tx
+      .update(team_invites)
+      .set({ status: 'accepted' })
+      .where(eq(team_invites.id, invite.id))
+  })
+
+  revalidatePath('/', 'layout')
+  return { ok: true, teamId }
+}
+
 export async function seedBaseBudgetDefaults() {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
   const items = DEFAULT_BASE_BUDGET.map((item, index) => ({
     team_id: teamId,
@@ -247,16 +294,11 @@ export async function seedBaseBudgetDefaults() {
     sort_order: index,
   }))
 
-  const { error } = await supabase
-    .from('base_budget_items')
-    .insert(items)
-
-  if (error) throw new Error(`Failed to seed base budget defaults: ${error.message}`)
+  if (items.length > 0) await db.insert(schema.base_budget_items).values(items)
 }
 
 export async function seedBudgetRequestDefaults() {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
   const requests = DEFAULT_REQUESTS.map((item) => ({
     team_id: teamId,
@@ -268,39 +310,39 @@ export async function seedBudgetRequestDefaults() {
     notes: item.notes || null,
   }))
 
-  const { error } = await supabase
-    .from('budget_requests')
-    .insert(requests)
-
-  if (error) throw new Error(`Failed to seed budget request defaults: ${error.message}`)
+  if (requests.length > 0) await db.insert(schema.budget_requests).values(requests)
 }
 
 export async function exportAllData() {
-  const supabase = await createClient()
   const teamId = await getUserTeamId()
+  const s = schema
 
   const [
-    { data: settings },
-    { data: baseBudgetItems },
-    { data: budgetPeriods },
-    { data: periodExpenses },
-    { data: invoices },
-    { data: budgetRequests },
-    { data: periodLinkedInvoices },
-    { data: periodManualIncome },
-    { data: accounts },
-    { data: priorityCategories },
+    settings,
+    baseBudgetItems,
+    budgetPeriods,
+    periodExpenses,
+    invoices,
+    budgetRequests,
+    periodLinkedInvoices,
+    periodManualIncome,
+    accounts,
+    priorityCategories,
   ] = await Promise.all([
-    supabase.from('settings').select('*').eq('team_id', teamId),
-    supabase.from('base_budget_items').select('*').eq('team_id', teamId).order('sort_order'),
-    supabase.from('budget_periods').select('*').eq('team_id', teamId).order('created_at', { ascending: false }),
-    supabase.from('period_expenses').select('*').eq('team_id', teamId),
-    supabase.from('invoices').select('*').eq('team_id', teamId),
-    supabase.from('budget_requests').select('*').eq('team_id', teamId),
-    supabase.from('period_linked_invoices').select('*'),
-    supabase.from('period_manual_income').select('*').eq('team_id', teamId),
-    supabase.from('accounts').select('*').eq('team_id', teamId).order('sort_order'),
-    supabase.from('priority_categories').select('*').eq('team_id', teamId).order('sort_order'),
+    db.select().from(s.settings).where(eq(s.settings.team_id, teamId)),
+    db.select().from(s.base_budget_items).where(eq(s.base_budget_items.team_id, teamId)).orderBy(asc(s.base_budget_items.sort_order)),
+    db.select().from(s.budget_periods).where(eq(s.budget_periods.team_id, teamId)).orderBy(desc(s.budget_periods.created_at)),
+    db.select().from(s.period_expenses).where(eq(s.period_expenses.team_id, teamId)),
+    db.select().from(s.invoices).where(eq(s.invoices.team_id, teamId)),
+    db.select().from(s.budget_requests).where(eq(s.budget_requests.team_id, teamId)),
+    // period_linked_invoices has no team_id: scope it through the team's periods
+    db.select().from(s.period_linked_invoices).where(inArray(
+      s.period_linked_invoices.period_id,
+      db.select({ id: s.budget_periods.id }).from(s.budget_periods).where(eq(s.budget_periods.team_id, teamId)),
+    )),
+    db.select().from(s.period_manual_income).where(eq(s.period_manual_income.team_id, teamId)),
+    db.select().from(s.accounts).where(eq(s.accounts.team_id, teamId)).orderBy(asc(s.accounts.sort_order)),
+    db.select().from(s.priority_categories).where(eq(s.priority_categories.team_id, teamId)).orderBy(asc(s.priority_categories.sort_order)),
   ])
 
   return {
@@ -330,9 +372,13 @@ function convertKeysToSnakeCase(obj: Record<string, unknown>): Record<string, un
   return converted
 }
 
+function asTags(v: unknown): string[] {
+  return Array.isArray(v) ? (v as string[]) : []
+}
+
 export async function importData(jsonString: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
+  const s = schema
 
   let parsed: Record<string, unknown>
   try {
@@ -348,19 +394,18 @@ export async function importData(jsonString: string) {
 
     if (settingsRaw) {
       const settings = convertKeysToSnakeCase(settingsRaw as Record<string, unknown>)
-      const { error } = await supabase
-        .from('settings')
-        .upsert({
-          team_id: teamId,
-          tithe_percentage: settings.tithe_percentage ?? 10,
-          savings_percentage: settings.savings_percentage ?? 2,
-          tax_percentage: settings.tax_percentage ?? 25,
-          profit_percentage: settings.profit_percentage ?? 10,
-          fun_money_percentage: settings.fun_money_percentage ?? 2,
-          updated_at: new Date().toISOString(),
-        }, { onConflict: 'team_id' })
-
-      if (error) throw new Error(`Failed to import settings: ${error.message}`)
+      const values = {
+        tithe_percentage: (settings.tithe_percentage as number) ?? 10,
+        savings_percentage: (settings.savings_percentage as number) ?? 2,
+        tax_percentage: (settings.tax_percentage as number) ?? 25,
+        profit_percentage: (settings.profit_percentage as number) ?? 10,
+        fun_money_percentage: (settings.fun_money_percentage as number) ?? 2,
+        updated_at: new Date().toISOString(),
+      }
+      await db
+        .insert(s.settings)
+        .values({ team_id: teamId, ...values })
+        .onConflictDoUpdate({ target: s.settings.team_id, set: values })
     }
   }
 
@@ -368,10 +413,7 @@ export async function importData(jsonString: string) {
     const rawItems = (parsed.baseBudgetItems || parsed.base_budget_items || parsed.baseBudget) as Record<string, unknown>[]
 
     if (Array.isArray(rawItems) && rawItems.length > 0) {
-      await supabase
-        .from('base_budget_items')
-        .delete()
-        .eq('team_id', teamId)
+      await db.delete(s.base_budget_items).where(eq(s.base_budget_items.team_id, teamId))
 
       const items = rawItems.map((raw, index) => {
         const item = convertKeysToSnakeCase(raw)
@@ -386,13 +428,12 @@ export async function importData(jsonString: string) {
           auto_pay: Boolean(item.auto_pay),
           pay_url: (item.pay_url as string) || null,
           notes: (item.notes as string) || null,
-          tags: Array.isArray(item.tags) ? item.tags : [],
+          tags: asTags(item.tags),
           sort_order: (item.sort_order as number) ?? index,
         }
       })
 
-      const { error } = await supabase.from('base_budget_items').insert(items)
-      if (error) throw new Error(`Failed to import base budget items: ${error.message}`)
+      await db.insert(s.base_budget_items).values(items)
     }
   }
 
@@ -400,10 +441,7 @@ export async function importData(jsonString: string) {
     const rawInvoices = parsed.invoices as Record<string, unknown>[]
 
     if (Array.isArray(rawInvoices) && rawInvoices.length > 0) {
-      await supabase
-        .from('invoices')
-        .delete()
-        .eq('team_id', teamId)
+      await db.delete(s.invoices).where(eq(s.invoices.team_id, teamId))
 
       const invoices = rawInvoices.map((raw) => {
         const inv = convertKeysToSnakeCase(raw)
@@ -419,8 +457,7 @@ export async function importData(jsonString: string) {
         }
       })
 
-      const { error } = await supabase.from('invoices').insert(invoices)
-      if (error) throw new Error(`Failed to import invoices: ${error.message}`)
+      await db.insert(s.invoices).values(invoices)
     }
   }
 
@@ -428,10 +465,7 @@ export async function importData(jsonString: string) {
     const rawRequests = (parsed.budgetRequests || parsed.budget_requests) as Record<string, unknown>[]
 
     if (Array.isArray(rawRequests) && rawRequests.length > 0) {
-      await supabase
-        .from('budget_requests')
-        .delete()
-        .eq('team_id', teamId)
+      await db.delete(s.budget_requests).where(eq(s.budget_requests.team_id, teamId))
 
       const requests = rawRequests.map((raw) => {
         const req = convertKeysToSnakeCase(raw)
@@ -441,13 +475,12 @@ export async function importData(jsonString: string) {
           amount: (req.amount as number) || 0,
           priority_category: (req.priority_category as string) || 'P7: UpNext',
           status: (req.status as string) || 'requested',
-          tags: Array.isArray(req.tags) ? req.tags : [],
+          tags: asTags(req.tags),
           notes: (req.notes as string) || null,
         }
       })
 
-      const { error } = await supabase.from('budget_requests').insert(requests)
-      if (error) throw new Error(`Failed to import budget requests: ${error.message}`)
+      await db.insert(s.budget_requests).values(requests)
     }
   }
 
@@ -455,27 +488,23 @@ export async function importData(jsonString: string) {
     const rawPeriods = (parsed.budgetPeriods || parsed.budget_periods) as Record<string, unknown>[]
 
     if (Array.isArray(rawPeriods) && rawPeriods.length > 0) {
-      await supabase
-        .from('budget_periods')
-        .delete()
-        .eq('team_id', teamId)
+      await db.delete(s.budget_periods).where(eq(s.budget_periods.team_id, teamId))
 
       for (const raw of rawPeriods) {
         const period = convertKeysToSnakeCase(raw)
         const oldId = period.id as string | undefined
 
-        const { data: newPeriod, error: periodError } = await supabase
-          .from('budget_periods')
-          .insert({
+        const [newPeriod] = await db
+          .insert(s.budget_periods)
+          .values({
             team_id: teamId,
             period_name: (period.period_name as string) || '',
             income_amount: (period.income_amount as number) || 0,
             deduction_overrides: (period.deduction_overrides as Record<string, unknown>) || {},
           })
-          .select()
-          .single()
+          .returning()
 
-        if (periodError) throw new Error(`Failed to import budget period: ${periodError.message}`)
+        if (!newPeriod) throw new Error('Failed to import budget period')
 
         if (oldId && (parsed.periodExpenses || parsed.period_expenses)) {
           const rawExpenses = (parsed.periodExpenses || parsed.period_expenses) as Record<string, unknown>[]
@@ -500,7 +529,7 @@ export async function importData(jsonString: string) {
                 auto_pay: Boolean(exp.auto_pay),
                 pay_url: (exp.pay_url as string) || null,
                 notes: (exp.notes as string) || null,
-                tags: Array.isArray(exp.tags) ? exp.tags : [],
+                tags: asTags(exp.tags),
                 pay_now: Boolean(exp.pay_now),
                 transferred: Boolean(exp.transferred),
                 paid: Boolean(exp.paid),
@@ -512,8 +541,7 @@ export async function importData(jsonString: string) {
               }
             })
 
-            const { error } = await supabase.from('period_expenses').insert(expenses)
-            if (error) throw new Error(`Failed to import period expenses: ${error.message}`)
+            await db.insert(s.period_expenses).values(expenses)
           }
         }
 
@@ -535,8 +563,7 @@ export async function importData(jsonString: string) {
               }
             })
 
-            const { error } = await supabase.from('period_manual_income').insert(incomeRows)
-            if (error) throw new Error(`Failed to import manual income: ${error.message}`)
+            await db.insert(s.period_manual_income).values(incomeRows)
           }
         }
       }
@@ -547,10 +574,7 @@ export async function importData(jsonString: string) {
     const rawAccounts = parsed.accounts as Record<string, unknown>[]
 
     if (Array.isArray(rawAccounts) && rawAccounts.length > 0) {
-      await supabase
-        .from('accounts')
-        .delete()
-        .eq('team_id', teamId)
+      await db.delete(s.accounts).where(eq(s.accounts.team_id, teamId))
 
       const accounts = rawAccounts.map((raw, index) => {
         const acct = convertKeysToSnakeCase(raw)
@@ -561,8 +585,7 @@ export async function importData(jsonString: string) {
         }
       })
 
-      const { error } = await supabase.from('accounts').insert(accounts)
-      if (error) throw new Error(`Failed to import accounts: ${error.message}`)
+      await db.insert(s.accounts).values(accounts)
     }
   }
 
@@ -570,10 +593,7 @@ export async function importData(jsonString: string) {
     const rawCategories = (parsed.priorityCategories || parsed.priority_categories) as Record<string, unknown>[]
 
     if (Array.isArray(rawCategories) && rawCategories.length > 0) {
-      await supabase
-        .from('priority_categories')
-        .delete()
-        .eq('team_id', teamId)
+      await db.delete(s.priority_categories).where(eq(s.priority_categories.team_id, teamId))
 
       const categories = rawCategories.map((raw, index) => {
         const cat = convertKeysToSnakeCase(raw)
@@ -585,8 +605,7 @@ export async function importData(jsonString: string) {
         }
       })
 
-      const { error } = await supabase.from('priority_categories').insert(categories)
-      if (error) throw new Error(`Failed to import priority categories: ${error.message}`)
+      await db.insert(s.priority_categories).values(categories)
     }
   }
 }

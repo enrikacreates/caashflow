@@ -6,25 +6,32 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "db:local": "docker start caashflow-db || docker run -d --name caashflow-db -e POSTGRES_PASSWORD=caashflow -e POSTGRES_USER=caashflow -e POSTGRES_DB=caashflow -p 127.0.0.1:54930:5432 --restart unless-stopped postgres:17",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.99.0",
     "@aws-sdk/client-s3": "^3.1053.0",
-    "@supabase/ssr": "^0.8.0",
-    "@supabase/supabase-js": "^2.97.0",
     "@types/canvas-confetti": "^1.9.0",
+    "better-auth": "^1.7.30",
     "canvas-confetti": "^1.9.4",
+    "drizzle-orm": "^0.45.4",
     "lucide-react": "^0.577.0",
     "next": "16.1.6",
+    "pg": "^8.23.1",
     "react": "19.2.3",
-    "react-dom": "19.2.3"
+    "react-dom": "19.2.3",
+    "server-only": "^0.0.1"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "drizzle-kit": "^0.31.11",
     "eslint": "^9",
     "eslint-config-next": "16.1.6",
     "tailwindcss": "^4",

@@ -1,24 +1,23 @@
 'use server'
 
-import { createClient } from '@/lib/supabase/server'
-import { getUserTeamId } from '@/lib/supabase/helpers'
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, ne } from 'drizzle-orm'
+import { db, schema } from '@/lib/db'
+import { getUserTeamId, getWritableTeamId } from '@/lib/session'
 import { revalidatePath } from 'next/cache'
 import { DEFAULT_BASE_BUDGET } from '@/lib/constants'
 import { budgetLineFor } from '@/lib/annual'
+import type { BaseBudgetItem } from '@/lib/types'
 
 export async function getBaseBudgetItems() {
-  const supabase = await createClient()
   const teamId = await getUserTeamId()
 
-  const { data, error } = await supabase
-    .from('base_budget_items')
-    .select('*')
-    .eq('team_id', teamId)
-    .is('archived_at', null)
-    .order('sort_order', { ascending: true })
-
-  if (error) throw new Error(`Failed to fetch base budget items: ${error.message}`)
-  return data
+  const t = schema.base_budget_items
+  const rows = await db
+    .select()
+    .from(t)
+    .where(and(eq(t.team_id, teamId), isNull(t.archived_at)))
+    .orderBy(asc(t.sort_order))
+  return rows as BaseBudgetItem[]
 }
 
 function formInt(formData: FormData, key: string): number | null {
@@ -27,8 +26,7 @@ function formInt(formData: FormData, key: string): number | null {
 }
 
 export async function createBaseBudgetItem(formData: FormData) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
   const item = {
     team_id: teamId,
@@ -48,11 +46,7 @@ export async function createBaseBudgetItem(formData: FormData) {
     split_months: formInt(formData, 'split_months'),
   }
 
-  const { error } = await supabase
-    .from('base_budget_items')
-    .insert(item)
-
-  if (error) throw new Error(`Failed to create base budget item: ${error.message}`)
+  await db.insert(schema.base_budget_items).values(item)
 
   revalidatePath('/base-budget')
   revalidatePath('/')
@@ -64,16 +58,15 @@ export async function createBaseBudgetItem(formData: FormData) {
  * can't be added twice.
  */
 export async function createBaseItemFromExpense(formData: FormData, expenseId: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { data: line, error: lineError } = await supabase
-    .from('period_expenses')
-    .select('id, period_id, base_item_id')
-    .eq('id', expenseId)
-    .eq('team_id', teamId)
-    .single()
-  if (lineError || !line) throw new Error('Budget line not found')
+  const pe = schema.period_expenses
+  const [line] = await db
+    .select({ id: pe.id, period_id: pe.period_id, base_item_id: pe.base_item_id })
+    .from(pe)
+    .where(and(eq(pe.id, expenseId), eq(pe.team_id, teamId)))
+    .limit(1)
+  if (!line) throw new Error('Budget line not found')
   if (line.base_item_id) throw new Error('That line is already on the baseline')
 
   const item = {
@@ -94,21 +87,17 @@ export async function createBaseItemFromExpense(formData: FormData, expenseId: s
     split_months: formInt(formData, 'split_months'),
   }
 
-  const { data: created, error } = await supabase
-    .from('base_budget_items')
-    .insert(item)
-    .select('id')
-    .single()
-  if (error || !created) throw new Error(`Failed to create base budget item: ${error?.message}`)
+  const [created] = await db
+    .insert(schema.base_budget_items)
+    .values(item)
+    .returning({ id: schema.base_budget_items.id })
+  if (!created) throw new Error('Failed to create base budget item')
 
   // Link only while still unlinked, so a double tap can't attach two bills to one line
-  const { error: linkError } = await supabase
-    .from('period_expenses')
-    .update({ base_item_id: created.id, frequency: item.frequency, updated_at: new Date().toISOString() })
-    .eq('id', expenseId)
-    .eq('team_id', teamId)
-    .is('base_item_id', null)
-  if (linkError) throw new Error(`Failed to link the budget line: ${linkError.message}`)
+  await db
+    .update(pe)
+    .set({ base_item_id: created.id, frequency: item.frequency, updated_at: new Date().toISOString() })
+    .where(and(eq(pe.id, expenseId), eq(pe.team_id, teamId), isNull(pe.base_item_id)))
 
   revalidatePath('/base-budget')
   revalidatePath(`/periods/${line.period_id}`)
@@ -117,8 +106,7 @@ export async function createBaseItemFromExpense(formData: FormData, expenseId: s
 }
 
 export async function updateBaseBudgetItem(formData: FormData) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
   const id = formData.get('id') as string
 
   const updates = {
@@ -139,23 +127,24 @@ export async function updateBaseBudgetItem(formData: FormData) {
     updated_at: new Date().toISOString(),
   }
 
-  const { error } = await supabase
-    .from('base_budget_items')
-    .update(updates)
-    .eq('id', id)
-    .eq('team_id', teamId)
-
-  if (error) throw new Error(`Failed to update base budget item: ${error.message}`)
+  const t = schema.base_budget_items
+  await db
+    .update(t)
+    .set(updates)
+    .where(and(eq(t.id, id), eq(t.team_id, teamId)))
 
   // The pay link follows the bill into budgets already made, on lines not yet settled.
   // Only the link: amounts and everything money-related on those lines stay as they are.
-  await supabase
-    .from('period_expenses')
-    .update({ pay_url: updates.pay_url?.trim() || null, updated_at: new Date().toISOString() })
-    .eq('team_id', teamId)
-    .eq('base_item_id', id)
-    .eq('is_complete', false)
-    .eq('cleared', false)
+  const pe = schema.period_expenses
+  await db
+    .update(pe)
+    .set({ pay_url: updates.pay_url?.trim() || null, updated_at: new Date().toISOString() })
+    .where(and(
+      eq(pe.team_id, teamId),
+      eq(pe.base_item_id, id),
+      eq(pe.is_complete, false),
+      eq(pe.cleared, false),
+    ))
 
   revalidatePath('/base-budget')
   revalidatePath('/periods', 'layout')
@@ -167,23 +156,24 @@ export async function updateBaseBudgetItem(formData: FormData) {
  * lines not yet funded or settled; anything already funded keeps the account it moved from.
  */
 export async function setBaseItemAccount(id: string, account: string | null) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
   const now = new Date().toISOString()
 
-  const { error } = await supabase
-    .from('base_budget_items')
-    .update({ account, updated_at: now })
-    .eq('id', id)
-    .eq('team_id', teamId)
-  if (error) throw new Error(`Failed to change account: ${error.message}`)
+  const t = schema.base_budget_items
+  await db
+    .update(t)
+    .set({ account, updated_at: now })
+    .where(and(eq(t.id, id), eq(t.team_id, teamId)))
 
-  await supabase
-    .from('period_expenses')
-    .update({ account, updated_at: now })
-    .eq('team_id', teamId)
-    .eq('base_item_id', id)
-    .eq('pay_now', false).eq('paid', false).eq('cleared', false).eq('is_complete', false)
+  const pe = schema.period_expenses
+  await db
+    .update(pe)
+    .set({ account, updated_at: now })
+    .where(and(
+      eq(pe.team_id, teamId),
+      eq(pe.base_item_id, id),
+      eq(pe.pay_now, false), eq(pe.paid, false), eq(pe.cleared, false), eq(pe.is_complete, false),
+    ))
 
   revalidatePath('/base-budget')
   revalidatePath('/periods', 'layout')
@@ -192,46 +182,31 @@ export async function setBaseItemAccount(id: string, account: string | null) {
 
 /** Quick inline toggle of a baseline item's draw-down (track-spending) flag. */
 export async function setBaseItemTrackSpending(id: string, value: boolean) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { error } = await supabase
-    .from('base_budget_items')
-    .update({ track_spending: value, updated_at: new Date().toISOString() })
-    .eq('id', id)
-    .eq('team_id', teamId)
-
-  if (error) throw new Error(`Failed to update track spending: ${error.message}`)
+  const t = schema.base_budget_items
+  await db
+    .update(t)
+    .set({ track_spending: value, updated_at: new Date().toISOString() })
+    .where(and(eq(t.id, id), eq(t.team_id, teamId)))
 
   revalidatePath('/base-budget')
 }
 
 export async function deleteBaseBudgetItem(id: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { error } = await supabase
-    .from('base_budget_items')
-    .delete()
-    .eq('id', id)
-    .eq('team_id', teamId)
-
-  if (error) throw new Error(`Failed to delete base budget item: ${error.message}`)
+  const t = schema.base_budget_items
+  await db.delete(t).where(and(eq(t.id, id), eq(t.team_id, teamId)))
 
   revalidatePath('/base-budget')
 }
 
 export async function resetBaseBudgetToDefaults() {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
   // Delete all existing items for this household
-  const { error: deleteError } = await supabase
-    .from('base_budget_items')
-    .delete()
-    .eq('team_id', teamId)
-
-  if (deleteError) throw new Error(`Failed to clear base budget: ${deleteError.message}`)
+  await db.delete(schema.base_budget_items).where(eq(schema.base_budget_items.team_id, teamId))
 
   // Insert all default items
   const items = DEFAULT_BASE_BUDGET.map((item, index) => ({
@@ -249,26 +224,20 @@ export async function resetBaseBudgetToDefaults() {
     sort_order: index,
   }))
 
-  const { error: insertError } = await supabase
-    .from('base_budget_items')
-    .insert(items)
-
-  if (insertError) throw new Error(`Failed to insert default base budget: ${insertError.message}`)
+  if (items.length) await db.insert(schema.base_budget_items).values(items)
 
   revalidatePath('/base-budget')
 }
 
 export async function getArchivedBaseItems() {
-  const supabase = await createClient()
   const teamId = await getUserTeamId()
-  const { data, error } = await supabase
-    .from('base_budget_items')
-    .select('*')
-    .eq('team_id', teamId)
-    .not('archived_at', 'is', null)
-    .order('archived_at', { ascending: false })
-  if (error) throw new Error(`Failed to fetch archived items: ${error.message}`)
-  return data
+  const t = schema.base_budget_items
+  const rows = await db
+    .select()
+    .from(t)
+    .where(and(eq(t.team_id, teamId), isNotNull(t.archived_at)))
+    .orderBy(desc(t.archived_at))
+  return rows as BaseBudgetItem[]
 }
 
 function revalidateBills() {
@@ -283,32 +252,39 @@ function revalidateBills() {
  * come off, since nothing happened on them. `currentMonth` is "YYYY-MM" on the viewer's clock.
  */
 export async function archiveBaseItem(id: string, currentMonth: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { error } = await supabase
-    .from('base_budget_items')
-    .update({ archived_at: new Date().toISOString() })
-    .eq('id', id).eq('team_id', teamId)
-  if (error) throw new Error(`Failed to archive: ${error.message}`)
+  const t = schema.base_budget_items
+  await db
+    .update(t)
+    .set({ archived_at: new Date().toISOString() })
+    .where(and(eq(t.id, id), eq(t.team_id, teamId)))
 
-  const { data: periods } = await supabase
-    .from('budget_periods')
-    .select('id')
-    .eq('team_id', teamId).eq('kind', 'monthly').gte('period_month', `${currentMonth}-01`)
-  const periodIds = (periods ?? []).map((p) => p.id)
+  const bp = schema.budget_periods
+  const periods = await db
+    .select({ id: bp.id })
+    .from(bp)
+    .where(and(eq(bp.team_id, teamId), eq(bp.kind, 'monthly'), gte(bp.period_month, `${currentMonth}-01`)))
+  const periodIds = periods.map((p) => p.id)
   if (periodIds.length) {
-    const { data: lines } = await supabase
-      .from('period_expenses')
-      .select('id, period_expense_adjustments(id), period_expense_payments(id)')
-      .eq('team_id', teamId).eq('base_item_id', id).in('period_id', periodIds)
-      .eq('pay_now', false).eq('paid', false).eq('cleared', false).eq('is_complete', false)
-      .eq('paid_outside', false).eq('paid_amount', 0)
-    const untouched = (lines ?? [])
+    const pe = schema.period_expenses
+    const lines = await db.query.period_expenses.findMany({
+      columns: { id: true },
+      where: and(
+        eq(pe.team_id, teamId), eq(pe.base_item_id, id), inArray(pe.period_id, periodIds),
+        eq(pe.pay_now, false), eq(pe.paid, false), eq(pe.cleared, false), eq(pe.is_complete, false),
+        eq(pe.paid_outside, false), eq(pe.paid_amount, 0),
+      ),
+      with: {
+        period_expense_adjustments: { columns: { id: true } },
+        period_expense_payments: { columns: { id: true } },
+      },
+    })
+    const untouched = lines
       .filter((l) => !l.period_expense_adjustments?.length && !l.period_expense_payments?.length)
       .map((l) => l.id)
     if (untouched.length) {
-      await supabase.from('period_expenses').delete().eq('team_id', teamId).in('id', untouched)
+      await db.delete(pe).where(and(eq(pe.team_id, teamId), inArray(pe.id, untouched)))
     }
   }
   revalidateBills()
@@ -316,30 +292,32 @@ export async function archiveBaseItem(id: string, currentMonth: string) {
 
 /** Bring an archived bill back, including into this month's budget if it's missing there. */
 export async function restoreBaseItem(id: string, currentMonth: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { data: item, error } = await supabase
-    .from('base_budget_items')
-    .update({ archived_at: null })
-    .eq('id', id).eq('team_id', teamId)
-    .select('*').single()
-  if (error || !item) throw new Error('Failed to restore that bill')
+  const t = schema.base_budget_items
+  const [item] = await db
+    .update(t)
+    .set({ archived_at: null })
+    .where(and(eq(t.id, id), eq(t.team_id, teamId)))
+    .returning()
+  if (!item) throw new Error('Failed to restore that bill')
 
-  const { data: periods } = await supabase
-    .from('budget_periods')
-    .select('id, status')
-    .eq('team_id', teamId).eq('kind', 'monthly').eq('period_month', `${currentMonth}-01`)
-    .order('created_at', { ascending: false })
-  const period = (periods ?? []).find((p) => p.status !== 'complete')
-  const line = budgetLineFor(item, Number(currentMonth.slice(5, 7)) - 1)
+  const bp = schema.budget_periods
+  const periods = await db
+    .select({ id: bp.id, status: bp.status })
+    .from(bp)
+    .where(and(eq(bp.team_id, teamId), eq(bp.kind, 'monthly'), eq(bp.period_month, `${currentMonth}-01`)))
+    .orderBy(desc(bp.created_at))
+  const period = periods.find((p) => p.status !== 'complete')
+  const line = budgetLineFor(item as BaseBudgetItem, Number(currentMonth.slice(5, 7)) - 1)
   if (period && line) {
-    const { count } = await supabase
-      .from('period_expenses')
-      .select('id', { count: 'exact', head: true })
-      .eq('period_id', period.id).eq('base_item_id', id)
-    if (!count) {
-      await supabase.from('period_expenses').insert({
+    const pe = schema.period_expenses
+    const [{ n }] = await db
+      .select({ n: count() })
+      .from(pe)
+      .where(and(eq(pe.period_id, period.id), eq(pe.base_item_id, id), eq(pe.team_id, teamId)))
+    if (!n) {
+      await db.insert(pe).values({
         period_id: period.id,
         team_id: teamId,
         base_item_id: id,
@@ -371,43 +349,42 @@ export async function restoreBaseItem(id: string, currentMonth: string) {
  */
 export async function reorderBaseItems(ids: string[]) {
   if (ids.length < 2) return
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { data: rows, error: readError } = await supabase
-    .from('base_budget_items')
-    .select('id, sort_order')
-    .eq('team_id', teamId)
-    .in('id', ids)
-  if (readError) throw new Error(`Failed to load bills: ${readError.message}`)
-  if ((rows ?? []).length !== ids.length) throw new Error('Some bills are no longer on the baseline')
+  const t = schema.base_budget_items
+  const rows = await db
+    .select({ id: t.id, sort_order: t.sort_order })
+    .from(t)
+    .where(and(eq(t.team_id, teamId), inArray(t.id, ids)))
+  if (rows.length !== ids.length) throw new Error('Some bills are no longer on the baseline')
 
-  const base = Math.min(...(rows ?? []).map((r) => r.sort_order ?? 0))
+  const base = Math.min(...rows.map((r) => r.sort_order ?? 0))
   const now = new Date().toISOString()
-  const results = await Promise.all(
-    ids.map((id, i) =>
-      supabase.from('base_budget_items').update({ sort_order: base + i, updated_at: now }).eq('id', id).eq('team_id', teamId)
-    )
-  )
-  const failed = results.find((r) => r.error)
-  if (failed?.error) throw new Error(`Failed to reorder: ${failed.error.message}`)
-
-  // Open budgets follow the new order
-  const { data: open } = await supabase
-    .from('budget_periods')
-    .select('id')
-    .eq('team_id', teamId)
-    .neq('status', 'complete')
-  const openIds = (open ?? []).map((p) => p.id)
-  if (openIds.length) {
+  try {
     await Promise.all(
       ids.map((id, i) =>
-        supabase
-          .from('period_expenses')
-          .update({ sort_order: base + i, updated_at: now })
-          .eq('team_id', teamId)
-          .eq('base_item_id', id)
-          .in('period_id', openIds)
+        db.update(t).set({ sort_order: base + i, updated_at: now }).where(and(eq(t.id, id), eq(t.team_id, teamId)))
+      )
+    )
+  } catch (e) {
+    throw new Error(`Failed to reorder: ${(e as Error).message}`)
+  }
+
+  // Open budgets follow the new order
+  const bp = schema.budget_periods
+  const open = await db
+    .select({ id: bp.id })
+    .from(bp)
+    .where(and(eq(bp.team_id, teamId), ne(bp.status, 'complete')))
+  const openIds = open.map((p) => p.id)
+  if (openIds.length) {
+    const pe = schema.period_expenses
+    await Promise.all(
+      ids.map((id, i) =>
+        db
+          .update(pe)
+          .set({ sort_order: base + i, updated_at: now })
+          .where(and(eq(pe.team_id, teamId), eq(pe.base_item_id, id), inArray(pe.period_id, openIds)))
       )
     )
   }

@@ -1,8 +1,11 @@
 'use server'
 
-import { createClient } from '@/lib/supabase/server'
-import { getUserTeamId } from '@/lib/supabase/helpers'
+import { db, schema } from '@/lib/db'
+import { getUserTeamId, getWritableTeamId } from '@/lib/session'
+import { and, asc, desc, eq } from 'drizzle-orm'
 import type { HouseRule } from '@/lib/types'
+
+const { house_rules, settings } = schema
 
 const DEFAULT_RULES = ['Tithe', 'Save', 'Give', 'Pay down debt', 'Eat at home']
 
@@ -18,83 +21,70 @@ function cleanText(text: string): string {
  * every rule later doesn't bring the defaults back.
  */
 export async function getHouseRules(): Promise<HouseRule[]> {
-  const supabase = await createClient()
   const teamId = await getUserTeamId()
 
-  const { data: claimed } = await supabase
-    .from('settings')
-    .update({ house_rules_seeded: true })
-    .eq('team_id', teamId)
-    .eq('house_rules_seeded', false)
-    .select('id')
-  if (claimed?.length) {
-    await supabase
-      .from('house_rules')
-      .insert(DEFAULT_RULES.map((text, i) => ({ team_id: teamId, text, sort_order: i })))
+  const claimed = await db
+    .update(settings)
+    .set({ house_rules_seeded: true })
+    .where(and(eq(settings.team_id, teamId), eq(settings.house_rules_seeded, false)))
+    .returning({ id: settings.id })
+  if (claimed.length) {
+    await db
+      .insert(house_rules)
+      .values(DEFAULT_RULES.map((text, i) => ({ team_id: teamId, text, sort_order: i })))
   }
 
-  const { data, error } = await supabase
-    .from('house_rules')
-    .select('*')
-    .eq('team_id', teamId)
-    .order('sort_order')
-    .order('created_at')
-  if (error) throw new Error(`Failed to load house rules: ${error.message}`)
-  return data ?? []
+  return db
+    .select()
+    .from(house_rules)
+    .where(eq(house_rules.team_id, teamId))
+    .orderBy(asc(house_rules.sort_order), asc(house_rules.created_at))
 }
 
 export async function addHouseRule(text: string): Promise<HouseRule> {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { data: last } = await supabase
-    .from('house_rules')
-    .select('sort_order')
-    .eq('team_id', teamId)
-    .order('sort_order', { ascending: false })
+  const [last] = await db
+    .select({ sort_order: house_rules.sort_order })
+    .from(house_rules)
+    .where(eq(house_rules.team_id, teamId))
+    .orderBy(desc(house_rules.sort_order))
     .limit(1)
-    .maybeSingle()
 
-  const { data, error } = await supabase
-    .from('house_rules')
-    .insert({ team_id: teamId, text: cleanText(text), sort_order: (last?.sort_order ?? -1) + 1 })
-    .select('*')
-    .single()
-  if (error) throw new Error(`Failed to add rule: ${error.message}`)
-  return data
+  const [row] = await db
+    .insert(house_rules)
+    .values({ team_id: teamId, text: cleanText(text), sort_order: (last?.sort_order ?? -1) + 1 })
+    .returning()
+  if (!row) throw new Error('Failed to add rule')
+  return row
 }
 
 export async function updateHouseRule(id: string, text: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { error } = await supabase
-    .from('house_rules')
-    .update({ text: cleanText(text), updated_at: new Date().toISOString() })
-    .eq('id', id)
-    .eq('team_id', teamId)
-  if (error) throw new Error(`Failed to update rule: ${error.message}`)
+  await db
+    .update(house_rules)
+    .set({ text: cleanText(text), updated_at: new Date().toISOString() })
+    .where(and(eq(house_rules.id, id), eq(house_rules.team_id, teamId)))
 }
 
 export async function removeHouseRule(id: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { error } = await supabase.from('house_rules').delete().eq('id', id).eq('team_id', teamId)
-  if (error) throw new Error(`Failed to remove rule: ${error.message}`)
+  await db.delete(house_rules).where(and(eq(house_rules.id, id), eq(house_rules.team_id, teamId)))
 }
 
 /** Save a new order: `ids` top to bottom. */
 export async function reorderHouseRules(ids: string[]) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
   const now = new Date().toISOString()
-  const results = await Promise.all(
+  await Promise.all(
     ids.map((id, i) =>
-      supabase.from('house_rules').update({ sort_order: i, updated_at: now }).eq('id', id).eq('team_id', teamId)
+      db
+        .update(house_rules)
+        .set({ sort_order: i, updated_at: now })
+        .where(and(eq(house_rules.id, id), eq(house_rules.team_id, teamId)))
     )
   )
-  const failed = results.find((r) => r.error)
-  if (failed?.error) throw new Error(`Failed to reorder rules: ${failed.error.message}`)
 }

@@ -1,12 +1,28 @@
 'use server'
 
-import { createClient } from '@/lib/supabase/server'
-import { getUserTeamId } from '@/lib/supabase/helpers'
+import { and, asc, desc, eq, gte, inArray, isNull, lte, ne, or } from 'drizzle-orm'
+import { db, schema } from '@/lib/db'
+import { getUserTeamId, getWritableTeamId } from '@/lib/session'
 import { revalidatePath } from 'next/cache'
 import { applyWaitingBillPayments } from '@/app/actions/period-expenses'
 import { budgetLineFor } from '@/lib/annual'
 import type { UpcomingBudget } from '@/lib/upcoming'
-import type { BillPayment } from '@/lib/types'
+import type {
+  Account,
+  BaseBudgetItem,
+  BillPayment,
+  BudgetPeriod,
+  BudgetSession,
+  Invoice,
+  PeriodAdjustment,
+  PeriodExpense,
+  PeriodExpenseTransfer,
+  PeriodManualIncome,
+  PeriodSavingsAllocation,
+  SavingsGoal,
+  Settings,
+} from '@/lib/types'
+import type { LinkedInvoiceRow } from '@/lib/sessions'
 
 // ── Period CRUD ─────────────────────────────────────────────────────────────
 // Period-level operations only. For expense/income/invoice actions within a
@@ -14,21 +30,19 @@ import type { BillPayment } from '@/lib/types'
 
 /** Manual income summed by "YYYY-MM" (a period's month), excluding rows flagged out of reports. Feeds the income chart. */
 export async function getMonthlyManualIncome(): Promise<Record<string, number>> {
-  const supabase = await createClient()
   const teamId = await getUserTeamId()
 
-  const { data, error } = await supabase
-    .from('period_manual_income')
-    .select('amount, budget_periods ( period_month )')
-    .eq('team_id', teamId)
-    .eq('exclude_from_reports', false)
-
-  if (error) throw new Error(`Failed to fetch manual income: ${error.message}`)
+  const mi = schema.period_manual_income
+  const bp = schema.budget_periods
+  const data = await db
+    .select({ amount: mi.amount, period_month: bp.period_month })
+    .from(mi)
+    .leftJoin(bp, eq(bp.id, mi.period_id))
+    .where(and(eq(mi.team_id, teamId), eq(mi.exclude_from_reports, false)))
 
   const byMonth: Record<string, number> = {}
-  for (const row of data ?? []) {
-    const period = row.budget_periods as unknown as { period_month: string | null } | null
-    const month = period?.period_month?.slice(0, 7)
+  for (const row of data) {
+    const month = row.period_month?.slice(0, 7)
     if (!month) continue
     byMonth[month] = (byMonth[month] ?? 0) + (Number(row.amount) || 0)
   }
@@ -36,22 +50,19 @@ export async function getMonthlyManualIncome(): Promise<Record<string, number>> 
 }
 
 export async function getBudgetPeriods() {
-  const supabase = await createClient()
   const teamId = await getUserTeamId()
 
-  const { data, error } = await supabase
-    .from('budget_periods')
-    .select('*')
-    .eq('team_id', teamId)
-    .order('created_at', { ascending: true })
-
-  if (error) throw new Error(`Failed to fetch budget periods: ${error.message}`)
-  return data
+  const bp = schema.budget_periods
+  const rows = await db
+    .select()
+    .from(bp)
+    .where(eq(bp.team_id, teamId))
+    .orderBy(asc(bp.created_at))
+  return rows as BudgetPeriod[]
 }
 
 export async function createBudgetPeriod(formData: FormData) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
   const periodName = formData.get('period_name') as string
   const periodMonthRaw = formData.get('period_month') as string | null
@@ -63,9 +74,9 @@ export async function createBudgetPeriod(formData: FormData) {
     ? null
     : (periodMonthRaw ? `${periodMonthRaw}-01` : null)
 
-  const { data: period, error: periodError } = await supabase
-    .from('budget_periods')
-    .insert({
+  const [period] = await db
+    .insert(schema.budget_periods)
+    .values({
       team_id: teamId,
       period_name: periodName,
       period_month: periodMonth,
@@ -73,10 +84,8 @@ export async function createBudgetPeriod(formData: FormData) {
       income_amount: 0,
       deduction_overrides: {},
     })
-    .select()
-    .single()
-
-  if (periodError) throw new Error(`Failed to create budget period: ${periodError.message}`)
+    .returning()
+  if (!period) throw new Error('Failed to create budget period')
 
   // Event budgets start empty — base items only seed monthly periods.
   if (kind === 'event') {
@@ -85,14 +94,12 @@ export async function createBudgetPeriod(formData: FormData) {
   }
 
   // Copy base budget items into the new period as expenses
-  const { data: baseItems, error: baseError } = await supabase
-    .from('base_budget_items')
-    .select('*')
-    .eq('team_id', teamId)
-    .is('archived_at', null)
-    .order('sort_order', { ascending: true })
-
-  if (baseError) throw new Error(`Failed to fetch base budget items: ${baseError.message}`)
+  const bi = schema.base_budget_items
+  const baseItems = (await db
+    .select()
+    .from(bi)
+    .where(and(eq(bi.team_id, teamId), isNull(bi.archived_at)))
+    .orderBy(asc(bi.sort_order))) as BaseBudgetItem[]
 
   if (baseItems && baseItems.length > 0) {
     // Annual bills only land in their due month, or the months of their split
@@ -130,11 +137,7 @@ export async function createBudgetPeriod(formData: FormData) {
       sort_order: item.sort_order ?? index,
     }))
 
-    const { error: expensesError } = await supabase
-      .from('period_expenses')
-      .insert(periodExpenses)
-
-    if (expensesError) throw new Error(`Failed to create period expenses: ${expensesError.message}`)
+    if (periodExpenses.length) await db.insert(schema.period_expenses).values(periodExpenses)
     if (periodMonth) await applyWaitingBillPayments(period.id, periodMonth)
   }
 
@@ -151,8 +154,7 @@ export async function updateBudgetPeriod(
     created_at?: string
   }
 ) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
   // Event budgets aren't month-anchored — clear the month if converting to event.
   const periodMonth = fields.kind === 'event'
@@ -161,7 +163,7 @@ export async function updateBudgetPeriod(
         ? (fields.period_month.length === 7 ? `${fields.period_month}-01` : fields.period_month)
         : null)
 
-  const updates: Record<string, unknown> = {
+  const updates: Partial<typeof schema.budget_periods.$inferInsert> = {
     period_name: fields.period_name,
     period_month: periodMonth,
     updated_at: new Date().toISOString(),
@@ -169,12 +171,8 @@ export async function updateBudgetPeriod(
   if (fields.kind) updates.kind = fields.kind
   if (fields.created_at) updates.created_at = fields.created_at
 
-  const { error } = await supabase
-    .from('budget_periods')
-    .update(updates)
-    .eq('id', id)
-    .eq('team_id', teamId)
-  if (error) throw new Error(`Failed to update budget: ${error.message}`)
+  const bp = schema.budget_periods
+  await db.update(bp).set(updates).where(and(eq(bp.id, id), eq(bp.team_id, teamId)))
 
   revalidatePath('/periods')
   revalidatePath('/')
@@ -186,16 +184,13 @@ export async function updateBudgetPeriod(
  * giving) + account transfers. No-op flag for monthly budgets, which always deduct.
  */
 export async function setPeriodApplyDeductions(id: string, value: boolean) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { error } = await supabase
-    .from('budget_periods')
-    .update({ apply_deductions: value, updated_at: new Date().toISOString() })
-    .eq('id', id)
-    .eq('team_id', teamId)
-
-  if (error) throw new Error(`Failed to update deductions setting: ${error.message}`)
+  const bp = schema.budget_periods
+  await db
+    .update(bp)
+    .set({ apply_deductions: value, updated_at: new Date().toISOString() })
+    .where(and(eq(bp.id, id), eq(bp.team_id, teamId)))
 
   revalidatePath(`/periods/${id}`)
   revalidatePath('/periods')
@@ -203,16 +198,13 @@ export async function setPeriodApplyDeductions(id: string, value: boolean) {
 }
 
 export async function completePeriod(id: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { error } = await supabase
-    .from('budget_periods')
-    .update({ status: 'complete', completed_at: new Date().toISOString(), updated_at: new Date().toISOString() })
-    .eq('id', id)
-    .eq('team_id', teamId)
-
-  if (error) throw new Error(`Failed to complete period: ${error.message}`)
+  const bp = schema.budget_periods
+  await db
+    .update(bp)
+    .set({ status: 'complete', completed_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+    .where(and(eq(bp.id, id), eq(bp.team_id, teamId)))
 
   revalidatePath(`/periods/${id}`)
   revalidatePath('/periods')
@@ -220,16 +212,13 @@ export async function completePeriod(id: string) {
 }
 
 export async function reopenPeriod(id: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { error } = await supabase
-    .from('budget_periods')
-    .update({ status: 'active', completed_at: null, updated_at: new Date().toISOString() })
-    .eq('id', id)
-    .eq('team_id', teamId)
-
-  if (error) throw new Error(`Failed to reopen period: ${error.message}`)
+  const bp = schema.budget_periods
+  await db
+    .update(bp)
+    .set({ status: 'active', completed_at: null, updated_at: new Date().toISOString() })
+    .where(and(eq(bp.id, id), eq(bp.team_id, teamId)))
 
   revalidatePath(`/periods/${id}`)
   revalidatePath('/periods')
@@ -237,16 +226,10 @@ export async function reopenPeriod(id: string) {
 }
 
 export async function deleteBudgetPeriod(id: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { error } = await supabase
-    .from('budget_periods')
-    .delete()
-    .eq('id', id)
-    .eq('team_id', teamId)
-
-  if (error) throw new Error(`Failed to delete budget period: ${error.message}`)
+  const bp = schema.budget_periods
+  await db.delete(bp).where(and(eq(bp.id, id), eq(bp.team_id, teamId)))
 
   revalidatePath('/periods')
 }
@@ -258,25 +241,30 @@ export async function deleteBudgetPeriod(id: string) {
  */
 /** Months (0-11) of `year` where a monthly budget got used: a bill funded, paid, or cleared. */
 export async function getTrackedMonths(year: number): Promise<number[]> {
-  const supabase = await createClient()
   const teamId = await getUserTeamId()
 
-  const { data: periods } = await supabase
-    .from('budget_periods')
-    .select('id, period_month')
-    .eq('team_id', teamId)
-    .eq('kind', 'monthly')
-    .gte('period_month', `${year}-01-01`)
-    .lte('period_month', `${year}-12-31`)
-  if (!periods?.length) return []
+  const bp = schema.budget_periods
+  const periods = await db
+    .select({ id: bp.id, period_month: bp.period_month })
+    .from(bp)
+    .where(and(
+      eq(bp.team_id, teamId),
+      eq(bp.kind, 'monthly'),
+      gte(bp.period_month, `${year}-01-01`),
+      lte(bp.period_month, `${year}-12-31`),
+    ))
+  if (!periods.length) return []
 
-  const { data: worked } = await supabase
-    .from('period_expenses')
-    .select('period_id')
-    .eq('team_id', teamId)
-    .in('period_id', periods.map((p) => p.id))
-    .or('pay_now.eq.true,paid.eq.true,cleared.eq.true,is_complete.eq.true')
-  const usedPeriods = new Set((worked ?? []).map((e) => e.period_id))
+  const pe = schema.period_expenses
+  const worked = await db
+    .select({ period_id: pe.period_id })
+    .from(pe)
+    .where(and(
+      eq(pe.team_id, teamId),
+      inArray(pe.period_id, periods.map((p) => p.id)),
+      or(eq(pe.pay_now, true), eq(pe.paid, true), eq(pe.cleared, true), eq(pe.is_complete, true)),
+    ))
+  const usedPeriods = new Set(worked.map((e) => e.period_id))
 
   const months = periods
     .filter((p) => usedPeriods.has(p.id))
@@ -285,15 +273,13 @@ export async function getTrackedMonths(year: number): Promise<number[]> {
 }
 
 export async function getWaitingBillPayments(): Promise<BillPayment[]> {
-  const supabase = await createClient()
   const teamId = await getUserTeamId()
-  const { data } = await supabase
-    .from('bill_payments').select('*').eq('team_id', teamId).is('expense_id', null)
-  return (data ?? []) as BillPayment[]
+  const b = schema.bill_payments
+  const data = await db.select().from(b).where(and(eq(b.team_id, teamId), isNull(b.expense_id)))
+  return data as BillPayment[]
 }
 
 export async function getUpcomingBudgets(): Promise<UpcomingBudget[]> {
-  const supabase = await createClient()
   const teamId = await getUserTeamId()
 
   const now = new Date()
@@ -302,18 +288,20 @@ export async function getUpcomingBudgets(): Promise<UpcomingBudget[]> {
     return d.toISOString().slice(0, 10)
   }
 
-  const { data: periods, error } = await supabase
-    .from('budget_periods')
-    .select('id, period_month, status, created_at')
-    .eq('team_id', teamId)
-    .eq('kind', 'monthly')
-    .gte('period_month', monthStart(-1))
-    .lte('period_month', monthStart(1))
-    .order('created_at', { ascending: false })
-  if (error) throw new Error(`Failed to fetch upcoming budgets: ${error.message}`)
+  const bp = schema.budget_periods
+  const periods = await db
+    .select({ id: bp.id, period_month: bp.period_month, status: bp.status, created_at: bp.created_at })
+    .from(bp)
+    .where(and(
+      eq(bp.team_id, teamId),
+      eq(bp.kind, 'monthly'),
+      gte(bp.period_month, monthStart(-1)),
+      lte(bp.period_month, monthStart(1)),
+    ))
+    .orderBy(desc(bp.created_at))
 
   const byMonth = new Map<string, { id: string; status: string }>()
-  for (const p of periods ?? []) {
+  for (const p of periods) {
     const month = (p.period_month as string).slice(0, 7)
     const held = byMonth.get(month)
     if (!held || (held.status === 'complete' && p.status !== 'complete')) byMonth.set(month, p)
@@ -321,111 +309,133 @@ export async function getUpcomingBudgets(): Promise<UpcomingBudget[]> {
   const periodIds = [...byMonth.values()].map((p) => p.id)
   if (periodIds.length === 0) return []
 
-  const { data: expenses, error: expensesError } = await supabase
-    .from('period_expenses')
-    .select('*, period_expense_payments(*)')
-    .eq('team_id', teamId)
-    .in('period_id', periodIds)
-  if (expensesError) throw new Error(`Failed to fetch upcoming bills: ${expensesError.message}`)
+  const pe = schema.period_expenses
+  const expenses = await db.query.period_expenses.findMany({
+    where: and(eq(pe.team_id, teamId), inArray(pe.period_id, periodIds)),
+    with: { period_expense_payments: true },
+  })
 
   return [...byMonth.entries()].map(([month, p]) => ({
     month,
     periodId: p.id,
-    expenses: (expenses ?? [])
+    expenses: expenses
       .filter((e) => e.period_id === p.id)
-      .map(({ period_expense_payments, ...e }) => ({ ...e, payments: period_expense_payments ?? [] })),
+      .map(({ period_expense_payments, ...e }) => ({ ...e, payments: period_expense_payments ?? [] })) as UpcomingBudget['expenses'],
   }))
 }
 
 export async function getPeriodDetail(periodId: string) {
-  const supabase = await createClient()
   const teamId = await getUserTeamId()
 
+  const t = schema
   // Everything the budget page needs, fetched in parallel (was ~15 sequential round trips)
   const [
-    periodRes,
-    sessionsRes,
-    expensesRes,
-    linkedRes,
-    manualRes,
-    linkableRes,
-    settingsRes,
-    adjustmentsRes,
-    accountsRes,
-    accountTransfersRes,
-    savingsGoalsRes,
-    savingsAllocationsRes,
-    otherPeriodsRes,
-    expenseTransfersRes,
+    periodRows,
+    sessions,
+    expenses,
+    linkedRows,
+    manualIncome,
+    linkableInvoices,
+    settingsRows,
+    adjustments,
+    accounts,
+    accountTransfers,
+    savingsGoals,
+    savingsAllocations,
+    otherPeriods,
+    expenseTransfers,
   ] = await Promise.all([
-    supabase.from('budget_periods').select('*').eq('id', periodId).eq('team_id', teamId).single(),
+    db.select().from(t.budget_periods)
+      .where(and(eq(t.budget_periods.id, periodId), eq(t.budget_periods.team_id, teamId))).limit(1),
     // Budgeting sessions (tabs), oldest first
-    supabase.from('budget_sessions').select('*').eq('period_id', periodId).eq('team_id', teamId).order('seq', { ascending: true }),
-    supabase.from('period_expenses').select('*').eq('period_id', periodId).eq('team_id', teamId).order('sort_order', { ascending: true }),
-    supabase.from('period_linked_invoices').select('*, invoices(*)').eq('period_id', periodId),
-    supabase.from('period_manual_income').select('*').eq('period_id', periodId).eq('team_id', teamId).order('created_at', { ascending: true }),
+    db.select().from(t.budget_sessions)
+      .where(and(eq(t.budget_sessions.period_id, periodId), eq(t.budget_sessions.team_id, teamId)))
+      .orderBy(asc(t.budget_sessions.seq)),
+    db.select().from(t.period_expenses)
+      .where(and(eq(t.period_expenses.period_id, periodId), eq(t.period_expenses.team_id, teamId)))
+      .orderBy(asc(t.period_expenses.sort_order)),
+    // period_linked_invoices has no team_id: scope it through the invoice's team
+    db.select({ link: t.period_linked_invoices, invoice: t.invoices })
+      .from(t.period_linked_invoices)
+      .innerJoin(t.invoices, eq(t.invoices.id, t.period_linked_invoices.invoice_id))
+      .where(and(eq(t.period_linked_invoices.period_id, periodId), eq(t.invoices.team_id, teamId))),
+    db.select().from(t.period_manual_income)
+      .where(and(eq(t.period_manual_income.period_id, periodId), eq(t.period_manual_income.team_id, teamId)))
+      .orderBy(asc(t.period_manual_income.created_at)),
     // Any logged income is linkable — projected/sent rows get promoted to received on link.
-    supabase.from('invoices').select('*').eq('team_id', teamId).order('created_at', { ascending: false }),
-    supabase.from('settings').select('*').eq('team_id', teamId).limit(1).single(),
+    db.select().from(t.invoices).where(eq(t.invoices.team_id, teamId)).orderBy(desc(t.invoices.created_at)),
+    db.select().from(t.settings).where(eq(t.settings.team_id, teamId)).limit(1),
     // Income adjustments ledger (fees, pre-budget cash spends, etc.)
-    supabase.from('period_adjustments').select('*').eq('period_id', periodId).eq('team_id', teamId)
-      .order('sort_order', { ascending: true }).order('created_at', { ascending: true }),
+    db.select().from(t.period_adjustments)
+      .where(and(eq(t.period_adjustments.period_id, periodId), eq(t.period_adjustments.team_id, teamId)))
+      .orderBy(asc(t.period_adjustments.sort_order), asc(t.period_adjustments.created_at)),
     // Accounts for the one-time expense add form
-    supabase.from('accounts').select('*').eq('team_id', teamId).order('sort_order', { ascending: true }),
+    db.select().from(t.accounts).where(eq(t.accounts.team_id, teamId)).orderBy(asc(t.accounts.sort_order)),
     // Which account transfers / cash withdrawals each session has marked done
-    supabase.from('period_account_transfers').select('session_id, account_name, transferred, cash_done')
-      .eq('period_id', periodId).eq('team_id', teamId),
+    db.select({
+      session_id: t.period_account_transfers.session_id,
+      account_name: t.period_account_transfers.account_name,
+      transferred: t.period_account_transfers.transferred,
+      cash_done: t.period_account_transfers.cash_done,
+    }).from(t.period_account_transfers)
+      .where(and(eq(t.period_account_transfers.period_id, periodId), eq(t.period_account_transfers.team_id, teamId))),
     // Active (non-achieved) savings goals
-    supabase.from('savings_goals').select('*').eq('team_id', teamId).eq('is_achieved', false)
-      .order('sort_order', { ascending: true }).order('created_at', { ascending: true }),
-    supabase.from('period_savings_allocations').select('*').eq('period_id', periodId).eq('team_id', teamId),
+    db.select().from(t.savings_goals)
+      .where(and(eq(t.savings_goals.team_id, teamId), eq(t.savings_goals.is_achieved, false)))
+      .orderBy(asc(t.savings_goals.sort_order), asc(t.savings_goals.created_at)),
+    db.select().from(t.period_savings_allocations)
+      .where(and(eq(t.period_savings_allocations.period_id, periodId), eq(t.period_savings_allocations.team_id, teamId))),
     // Most recent other period — its allocations are the ghost values
-    supabase.from('budget_periods').select('id').eq('team_id', teamId).neq('id', periodId)
-      .order('created_at', { ascending: false }).limit(1),
+    db.select({ id: t.budget_periods.id }).from(t.budget_periods)
+      .where(and(eq(t.budget_periods.team_id, teamId), ne(t.budget_periods.id, periodId)))
+      .orderBy(desc(t.budget_periods.created_at)).limit(1),
     // Fund transfers between expense lines (zero-sum reallocations) — for history + undo
-    supabase.from('period_expense_transfers').select('*').eq('period_id', periodId).eq('team_id', teamId)
-      .order('created_at', { ascending: false }),
+    db.select().from(t.period_expense_transfers)
+      .where(and(eq(t.period_expense_transfers.period_id, periodId), eq(t.period_expense_transfers.team_id, teamId)))
+      .orderBy(desc(t.period_expense_transfers.created_at)),
   ])
 
-  if (periodRes.error) throw new Error(`Failed to fetch period: ${periodRes.error.message}`)
-  if (sessionsRes.error) throw new Error(`Failed to fetch sessions: ${sessionsRes.error.message}`)
-  if (expensesRes.error) throw new Error(`Failed to fetch period expenses: ${expensesRes.error.message}`)
-  if (linkedRes.error) throw new Error(`Failed to fetch linked invoices: ${linkedRes.error.message}`)
-  if (manualRes.error) throw new Error(`Failed to fetch manual income: ${manualRes.error.message}`)
-  if (settingsRes.error) throw new Error(`Failed to fetch settings: ${settingsRes.error.message}`)
+  const period = periodRows[0]
+  if (!period) throw new Error('Failed to fetch period: not found')
+  const settings = settingsRows[0]
+  if (!settings) throw new Error('Failed to fetch settings: not found')
+  // Same shape Supabase's `*, invoices(*)` gave: the link row with its invoice under `invoices`
+  const linkedInvoices = linkedRows.map(({ link, invoice }) => ({ ...link, invoices: invoice }))
 
-  const expenses = expensesRes.data ?? []
   const expenseIds = expenses.map((e) => e.id)
-  const lastPeriodId = otherPeriodsRes.data?.[0]?.id as string | undefined
+  const lastPeriodId = otherPeriods[0]?.id as string | undefined
 
   // Second wave: rows keyed off the first wave's results
-  const [paymentsRes, spendsRes, lastAllocsRes, billPaymentsRes] = await Promise.all([
+  const [payments, spends, lastPeriodAllocations, billPayments] = await Promise.all([
     expenseIds.length
-      ? supabase.from('period_expense_payments').select('*').in('period_expense_id', expenseIds).order('sort_order', { ascending: true })
-      : Promise.resolve({ data: [], error: null }),
+      ? db.select().from(t.period_expense_payments)
+          .where(and(inArray(t.period_expense_payments.period_expense_id, expenseIds), eq(t.period_expense_payments.team_id, teamId)))
+          .orderBy(asc(t.period_expense_payments.sort_order))
+      : Promise.resolve([]),
     expenseIds.length
-      ? supabase.from('period_expense_adjustments').select('*').in('period_expense_id', expenseIds).order('sort_order', { ascending: true })
-      : Promise.resolve({ data: [], error: null }),
+      ? db.select().from(t.period_expense_adjustments)
+          .where(and(inArray(t.period_expense_adjustments.period_expense_id, expenseIds), eq(t.period_expense_adjustments.team_id, teamId)))
+          .orderBy(asc(t.period_expense_adjustments.sort_order))
+      : Promise.resolve([]),
     lastPeriodId
-      ? supabase.from('period_savings_allocations').select('*').eq('period_id', lastPeriodId).eq('team_id', teamId)
-      : Promise.resolve({ data: [], error: null }),
+      ? db.select().from(t.period_savings_allocations)
+          .where(and(eq(t.period_savings_allocations.period_id, lastPeriodId), eq(t.period_savings_allocations.team_id, teamId)))
+      : Promise.resolve([]),
     expenseIds.length
-      ? supabase.from('bill_payments').select('*').eq('team_id', teamId).in('expense_id', expenseIds)
-      : Promise.resolve({ data: [], error: null }),
+      ? db.select().from(t.bill_payments)
+          .where(and(eq(t.bill_payments.team_id, teamId), inArray(t.bill_payments.expense_id, expenseIds)))
+      : Promise.resolve([]),
   ])
-
-  if (paymentsRes.error) throw new Error(`Failed to fetch expense payments: ${paymentsRes.error.message}`)
-  if (spendsRes.error) throw new Error(`Failed to fetch expense spends: ${spendsRes.error.message}`)
 
   // Sub-payments for split expenses — attach to each expense; spend-ledger entries attach
   // whole-line ones to the expense, installment ones to the payment.
   const paymentsByExpense: Record<string, Record<string, unknown>[]> = {}
   const adjustmentsByExpense: Record<string, unknown[]> = {}
   const adjustmentsByPayment: Record<string, unknown[]> = {}
-  for (const p of paymentsRes.data ?? []) {
+  for (const p of payments) {
     ;(paymentsByExpense[p.period_expense_id] ??= []).push(p)
   }
-  for (const a of spendsRes.data ?? []) {
+  for (const a of spends) {
     ;(adjustmentsByExpense[a.period_expense_id] ??= []).push(a)
     if (a.period_expense_payment_id) (adjustmentsByPayment[a.period_expense_payment_id] ??= []).push(a)
   }
@@ -438,21 +448,21 @@ export async function getPeriodDetail(periodId: string) {
     adjustments: adjustmentsByExpense[e.id] ?? [],
   }))
 
+  // Rows typed as the app's own types, as callers used them under Supabase
   return {
-    period: periodRes.data,
-    sessions: sessionsRes.data ?? [],
-    expenses: expensesWithPayments,
-    linkedInvoices: linkedRes.data ?? [],
-    manualIncome: manualRes.data ?? [],
-    linkableInvoices: linkableRes.data ?? [],
-    settings: settingsRes.data,
-    accounts: accountsRes.data ?? [],
-    adjustments: adjustmentsRes.data ?? [],
-    expenseTransfers: expenseTransfersRes.data ?? [],
-    savingsGoals: savingsGoalsRes.data ?? [],
-    savingsAllocations: savingsAllocationsRes.data ?? [],
-    lastPeriodAllocations: lastAllocsRes.data ?? [],
-    accountTransfers: accountTransfersRes.data ?? [],
-    billPayments: (billPaymentsRes.data ?? []) as BillPayment[],
-  }
-}
+    period: period as BudgetPeriod,
+    sessions: sessions as BudgetSession[],
+    expenses: expensesWithPayments as unknown as PeriodExpense[],
+    linkedInvoices: linkedInvoices as LinkedInvoiceRow[],
+    manualIncome: manualIncome as PeriodManualIncome[],
+    linkableInvoices: linkableInvoices as Invoice[],
+    settings: settings as Settings,
+    accounts: accounts as Account[],
+    adjustments: adjustments as PeriodAdjustment[],
+    expenseTransfers: expenseTransfers as PeriodExpenseTransfer[],
+    savingsGoals: savingsGoals as SavingsGoal[],
+    savingsAllocations: savingsAllocations as PeriodSavingsAllocation[],
+    lastPeriodAllocations: lastPeriodAllocations as PeriodSavingsAllocation[],
+    accountTransfers,
+    billPayments: billPayments as BillPayment[],
+  }}

@@ -1,31 +1,39 @@
 'use server'
 
-import { createClient } from '@/lib/supabase/server'
-import { getUserTeamId } from '@/lib/supabase/helpers'
+import { and, eq } from 'drizzle-orm'
+import { db, schema } from '@/lib/db'
+import { getWritableTeamId } from '@/lib/session'
 import { revalidatePath } from 'next/cache'
+
+const { period_savings_allocations, savings_goals } = schema
 
 export async function upsertSavingsAllocation(
   periodId: string,
   savingsGoalId: string,
   amount: number
 ) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
+  const now = new Date().toISOString()
 
-  const { error } = await supabase
-    .from('period_savings_allocations')
-    .upsert(
-      {
+  try {
+    await db
+      .insert(period_savings_allocations)
+      .values({
         period_id: periodId,
         team_id: teamId,
         savings_goal_id: savingsGoalId,
         amount,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: 'period_id,savings_goal_id' }
-    )
-
-  if (error) throw new Error(`Failed to upsert savings allocation: ${error.message}`)
+        updated_at: now,
+      })
+      .onConflictDoUpdate({
+        target: [period_savings_allocations.period_id, period_savings_allocations.savings_goal_id],
+        set: { team_id: teamId, amount, updated_at: now },
+        // Only overwrite this team's row (RLS used to guarantee this)
+        setWhere: eq(period_savings_allocations.team_id, teamId),
+      })
+  } catch (error) {
+    throw new Error(`Failed to upsert savings allocation: ${(error as Error).message}`)
+  }
 
   revalidatePath(`/periods/${periodId}`)
 }
@@ -33,18 +41,19 @@ export async function upsertSavingsAllocation(
 export async function applySavingsAllocations(
   periodId: string
 ): Promise<{ applied: Array<{ goalId: string; delta: number; isNowAchieved: boolean }> }> {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
   // Fetch all allocations for this period
-  const { data: allocations, error: fetchError } = await supabase
-    .from('period_savings_allocations')
-    .select('*')
-    .eq('period_id', periodId)
-    .eq('team_id', teamId)
-
-  if (fetchError) throw new Error(`Failed to fetch allocations: ${fetchError.message}`)
-  if (!allocations || allocations.length === 0) return { applied: [] }
+  let allocations: (typeof period_savings_allocations.$inferSelect)[]
+  try {
+    allocations = await db
+      .select()
+      .from(period_savings_allocations)
+      .where(and(eq(period_savings_allocations.period_id, periodId), eq(period_savings_allocations.team_id, teamId)))
+  } catch (error) {
+    throw new Error(`Failed to fetch allocations: ${(error as Error).message}`)
+  }
+  if (allocations.length === 0) return { applied: [] }
 
   const applied: Array<{ goalId: string; delta: number; isNowAchieved: boolean }> = []
 
@@ -53,34 +62,41 @@ export async function applySavingsAllocations(
     if (delta === 0) continue
 
     // Fetch goal's current balance
-    const { data: goal, error: goalError } = await supabase
-      .from('savings_goals')
-      .select('current_amount, target_amount')
-      .eq('id', alloc.savings_goal_id)
-      .eq('team_id', teamId)
-      .single()
+    let goal: { current_amount: number; target_amount: number } | undefined
+    try {
+      ;[goal] = await db
+        .select({ current_amount: savings_goals.current_amount, target_amount: savings_goals.target_amount })
+        .from(savings_goals)
+        .where(and(eq(savings_goals.id, alloc.savings_goal_id), eq(savings_goals.team_id, teamId)))
+        .limit(1)
+    } catch {
+      continue
+    }
 
-    if (goalError || !goal) continue // goal may have been deleted
+    if (!goal) continue // goal may have been deleted
 
     const newAmount = Math.max(0, goal.current_amount + delta)
     const isNowAchieved = newAmount >= goal.target_amount && goal.current_amount < goal.target_amount
 
     // Update goal balance
-    const { error: updateGoalError } = await supabase
-      .from('savings_goals')
-      .update({ current_amount: newAmount, updated_at: new Date().toISOString() })
-      .eq('id', alloc.savings_goal_id)
-      .eq('team_id', teamId)
-
-    if (updateGoalError) continue
+    try {
+      await db
+        .update(savings_goals)
+        .set({ current_amount: newAmount, updated_at: new Date().toISOString() })
+        .where(and(eq(savings_goals.id, alloc.savings_goal_id), eq(savings_goals.team_id, teamId)))
+    } catch {
+      continue
+    }
 
     // Update contributed to match amount (delta is now applied)
-    const { error: updateAllocError } = await supabase
-      .from('period_savings_allocations')
-      .update({ contributed: alloc.amount, updated_at: new Date().toISOString() })
-      .eq('id', alloc.id)
-
-    if (updateAllocError) continue
+    try {
+      await db
+        .update(period_savings_allocations)
+        .set({ contributed: alloc.amount, updated_at: new Date().toISOString() })
+        .where(and(eq(period_savings_allocations.id, alloc.id), eq(period_savings_allocations.team_id, teamId)))
+    } catch {
+      continue
+    }
 
     applied.push({ goalId: alloc.savings_goal_id, delta, isNowAchieved })
   }
@@ -91,16 +107,15 @@ export async function applySavingsAllocations(
 }
 
 export async function removeSavingsAllocation(allocationId: string, periodId: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { error } = await supabase
-    .from('period_savings_allocations')
-    .delete()
-    .eq('id', allocationId)
-    .eq('team_id', teamId)
-
-  if (error) throw new Error(`Failed to remove savings allocation: ${error.message}`)
+  try {
+    await db
+      .delete(period_savings_allocations)
+      .where(and(eq(period_savings_allocations.id, allocationId), eq(period_savings_allocations.team_id, teamId)))
+  } catch (error) {
+    throw new Error(`Failed to remove savings allocation: ${(error as Error).message}`)
+  }
 
   revalidatePath(`/periods/${periodId}`)
 }

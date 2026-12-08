@@ -2,7 +2,7 @@ import { getSettings, getAccounts, getPriorityCategories } from '@/app/actions/s
 import { getTeamMembers, getUserTeamsWithNames } from '@/app/actions/team'
 import { getProfile } from '@/app/actions/profile'
 import { getFamilyShareInfo } from '@/app/actions/requests'
-import { getAuthUser } from '@/lib/supabase/helpers'
+import { getAuthUser } from '@/lib/session'
 import SettingsForm from '@/components/settings/SettingsForm'
 import DataManagement from '@/components/settings/DataManagement'
 import MembersPanel from '@/components/settings/MembersPanel'

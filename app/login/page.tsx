@@ -1,7 +1,8 @@
 'use client'
 
 import { useState, useEffect, Suspense } from 'react'
-import { createClient } from '@/lib/supabase/client'
+import { authClient } from '@/lib/auth-client'
+import { acceptInvite } from '@/app/actions/team'
 import { useSearchParams } from 'next/navigation'
 import { Eye, EyeOff } from 'lucide-react'
 import { resetChromeAway } from '@/components/layout/useAutoHideChrome'
@@ -17,7 +18,6 @@ function LoginForm() {
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
   const [message, setMessage] = useState<{ type: 'error' | 'success'; text: string } | null>(null)
-  const supabase = createClient()
 
   // Sync mode if URL param changes
   // A fresh login gets the full logo and footer art again
@@ -33,61 +33,25 @@ function LoginForm() {
     setMessage(null)
 
     if (mode === 'forgot') {
-      const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: `${window.location.origin}/auth/callback?next=/auth/reset-password`,
-      })
-      if (error) {
-        setMessage({ type: 'error', text: error.message })
-      } else {
-        setMessage({
-          type: 'success',
-          text: 'Password reset link sent! Check your email.',
-        })
-      }
+      const { error } = await authClient.requestPasswordReset({ email, redirectTo: '/auth/reset-password' })
+      setMessage(error
+        ? { type: 'error', text: error.message ?? 'Could not send the reset link. Please try again.' }
+        : { type: 'success', text: 'If that email has an account, a reset link is on its way.' })
       setLoading(false)
       return
     }
 
-    if (mode === 'login') {
-      const { error } = await supabase.auth.signInWithPassword({ email, password })
-      if (error) {
-        setMessage({ type: 'error', text: error.message })
-        setLoading(false)
-      } else {
-        // If they logged in with an invite, handle household join
-        if (inviteToken) {
-          await fetch(`/api/join-household?token=${inviteToken}`, { method: 'POST' }).catch(() => {})
-        }
-        window.location.href = '/'
-      }
-    } else {
-      const { data, error } = await supabase.auth.signUp({
-        email,
-        password,
-        options: {
-          emailRedirectTo: `${window.location.origin}/auth/callback`,
-          data: inviteToken ? { invite_token: inviteToken } : undefined,
-        },
-      })
-      if (error) {
-        setMessage({ type: 'error', text: error.message })
-        setLoading(false)
-      } else if (data.session) {
-        // Email confirmation is off → the user is already signed in; go straight in
-        if (inviteToken) {
-          await fetch(`/api/join-household?token=${inviteToken}`, { method: 'POST' }).catch(() => {})
-        }
-        window.location.href = '/'
-      } else {
-        setMessage({
-          type: 'success',
-          text: inviteToken
-            ? 'Account created! Check your email to confirm, then you\'ll be added to the household.'
-            : 'Check your email to confirm your account!',
-        })
-        setLoading(false)
-      }
+    const { error } = mode === 'login'
+      ? await authClient.signIn.email({ email, password })
+      : await authClient.signUp.email({ email, password, name: email.split('@')[0] })
+    if (error) {
+      setMessage({ type: 'error', text: error.message ?? 'Something went wrong. Please try again.' })
+      setLoading(false)
+      return
     }
+    // Signed in: join the family from an invite link, if there was one
+    if (inviteToken) await acceptInvite(inviteToken).catch(() => {})
+    window.location.href = '/'
   }
 
   return (
@@ -214,8 +178,8 @@ function LoginForm() {
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       className="w-full bg-bg-white border border-border rounded-sm px-4 py-2.5 pr-11 text-caption focus:outline-none focus:border-primary transition-colors"
-                      placeholder={mode === 'signup' ? 'Create a password (6+ chars)' : 'Your password'}
-                      minLength={6}
+                      placeholder={mode === 'signup' ? 'Create a password (8+ characters)' : 'Your password'}
+                      minLength={8}
                     />
                     <button
                       type="button"

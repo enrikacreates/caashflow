@@ -1,19 +1,20 @@
 import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { eq } from 'drizzle-orm'
+import { db, schema } from '@/lib/db'
+import { getAuthUser } from '@/lib/session'
 
 export async function GET() {
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const user = await getAuthUser()
 
   if (!user) {
     return NextResponse.json({ error: 'Not authenticated' }, { status: 401 })
   }
 
-  const { data: profile } = await supabase
-    .from('user_profiles')
-    .select('display_name, avatar_url')
-    .eq('user_id', user.id)
-    .single()
+  const [profile] = await db
+    .select({ display_name: schema.user_profiles.display_name, avatar_url: schema.user_profiles.avatar_url })
+    .from(schema.user_profiles)
+    .where(eq(schema.user_profiles.user_id, user.id))
+    .limit(1)
 
   return NextResponse.json({
     display_name: profile?.display_name ?? null,

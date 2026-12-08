@@ -1,27 +1,28 @@
 'use server'
 
-import { createClient } from '@/lib/supabase/server'
-import { getUserTeamId } from '@/lib/supabase/helpers'
+import { db, schema } from '@/lib/db'
+import type { Account, PriorityCategoryRecord, Settings } from '@/lib/types'
+import { getUserTeamId, getWritableTeamId } from '@/lib/session'
 import { revalidatePath } from 'next/cache'
+import { and, asc, desc, eq } from 'drizzle-orm'
 
-export async function getSettings() {
-  const supabase = await createClient()
+const { settings, accounts, priority_categories, base_budget_items, period_expenses, budget_requests } = schema
+
+export async function getSettings(): Promise<Settings> {
   const teamId = await getUserTeamId()
 
-  const { data, error } = await supabase
-    .from('settings')
-    .select('*')
-    .eq('team_id', teamId)
+  const [data] = await db
+    .select()
+    .from(settings)
+    .where(eq(settings.team_id, teamId))
     .limit(1)
-    .single()
 
-  if (error) throw new Error(`Failed to fetch settings: ${error.message}`)
-  return data
+  if (!data) throw new Error('Failed to fetch settings: not found')
+  return data as Settings
 }
 
 export async function updateSettings(formData: FormData) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
   const expenseGoalRaw = formData.get('monthly_expense_goal') as string
   const incomeGoalRaw = formData.get('monthly_income_goal') as string
@@ -44,12 +45,7 @@ export async function updateSettings(formData: FormData) {
     updated_at: new Date().toISOString(),
   }
 
-  const { error } = await supabase
-    .from('settings')
-    .update(updates)
-    .eq('team_id', teamId)
-
-  if (error) throw new Error(`Failed to update settings: ${error.message}`)
+  await db.update(settings).set(updates).where(eq(settings.team_id, teamId))
 
   revalidatePath('/settings')
   revalidatePath('/periods')
@@ -61,116 +57,105 @@ export async function setIncomeMonthAnswer(month: string, answer: 'not_tracked' 
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new Error('Invalid month')
   if (answer !== null && answer !== 'not_tracked' && answer !== 'no_earnings') throw new Error('Invalid answer')
 
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { data: current, error: readError } = await supabase
-    .from('settings')
-    .select('income_month_answers')
-    .eq('team_id', teamId)
+  const [current] = await db
+    .select({ income_month_answers: settings.income_month_answers })
+    .from(settings)
+    .where(eq(settings.team_id, teamId))
     .limit(1)
-    .single()
-  if (readError) throw new Error(`Failed to read answers: ${readError.message}`)
+  if (!current) throw new Error('Failed to read answers: not found')
 
-  const answers: Record<string, string> = { ...(current.income_month_answers ?? {}) }
+  const answers: Record<string, string> = { ...((current.income_month_answers as Record<string, string> | null) ?? {}) }
   if (answer) answers[month] = answer
   else delete answers[month]
 
-  // A read-only member's update matches no rows and returns no error, so ask for the row back
-  const { data: updated, error } = await supabase
-    .from('settings')
-    .update({ income_month_answers: answers, updated_at: new Date().toISOString() })
-    .eq('team_id', teamId)
-    .select('id')
-  if (error) throw new Error(`Failed to save answer: ${error.message}`)
-  if (!updated?.length) throw new Error('Not allowed to save answers')
+  // An update that matches no rows doesn't error, so ask for the row back
+  const updated = await db
+    .update(settings)
+    .set({ income_month_answers: answers, updated_at: new Date().toISOString() })
+    .where(eq(settings.team_id, teamId))
+    .returning({ id: settings.id })
+  if (!updated.length) throw new Error('Not allowed to save answers')
 
   revalidatePath('/')
 }
 
 // ── Accounts CRUD ────────────────────────────────────────────────────────────
 
-export async function getAccounts() {
-  const supabase = await createClient()
+export async function getAccounts(): Promise<Account[]> {
   const teamId = await getUserTeamId()
 
-  const { data, error } = await supabase
-    .from('accounts')
-    .select('*')
-    .eq('team_id', teamId)
-    .order('sort_order', { ascending: true })
-
-  if (error) throw new Error(`Failed to fetch accounts: ${error.message}`)
-  return data
+  return (await db
+    .select()
+    .from(accounts)
+    .where(eq(accounts.team_id, teamId))
+    .orderBy(asc(accounts.sort_order))) as Account[]
 }
 
 export async function createAccount(name: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
   // Get next sort_order
-  const { data: existing } = await supabase
-    .from('accounts')
-    .select('sort_order')
-    .eq('team_id', teamId)
-    .order('sort_order', { ascending: false })
+  const existing = await db
+    .select({ sort_order: accounts.sort_order })
+    .from(accounts)
+    .where(eq(accounts.team_id, teamId))
+    .orderBy(desc(accounts.sort_order))
     .limit(1)
 
-  const nextOrder = existing && existing.length > 0 ? existing[0].sort_order + 1 : 0
+  const nextOrder = existing.length > 0 ? existing[0].sort_order + 1 : 0
 
-  const { error } = await supabase
-    .from('accounts')
-    .insert({ team_id: teamId, name, sort_order: nextOrder })
-
-  if (error) throw new Error(`Failed to create account: ${error.message}`)
+  await db.insert(accounts).values({ team_id: teamId, name, sort_order: nextOrder })
 
   revalidatePath('/settings')
   revalidatePath('/base-budget')
 }
 
 export async function updateAccount(id: string, name: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
   // Old name → so we can propagate the rename across denormalized text columns.
-  const { data: existing } = await supabase
-    .from('accounts')
-    .select('name')
-    .eq('id', id)
-    .eq('team_id', teamId)
-    .single()
+  const [existing] = await db
+    .select({ name: accounts.name })
+    .from(accounts)
+    .where(and(eq(accounts.id, id), eq(accounts.team_id, teamId)))
   const from = existing?.name ?? null
 
-  const { error } = await supabase
-    .from('accounts')
-    .update({ name, updated_at: new Date().toISOString() })
-    .eq('id', id)
-    .eq('team_id', teamId)
-
-  if (error) throw new Error(`Failed to update account: ${error.message}`)
+  await db
+    .update(accounts)
+    .set({ name, updated_at: new Date().toISOString() })
+    .where(and(eq(accounts.id, id), eq(accounts.team_id, teamId)))
 
   // Account names are stored as text on expenses + settings — keep them in sync.
   if (from && from !== name) {
     const now = new Date().toISOString()
-    await supabase.from('base_budget_items')
-      .update({ account: name, updated_at: now })
-      .eq('team_id', teamId).eq('account', from)
-    await supabase.from('period_expenses')
-      .update({ account: name, updated_at: now })
-      .eq('team_id', teamId).eq('account', from)
+    await db.update(base_budget_items)
+      .set({ account: name, updated_at: now })
+      .where(and(eq(base_budget_items.team_id, teamId), eq(base_budget_items.account, from)))
+    await db.update(period_expenses)
+      .set({ account: name, updated_at: now })
+      .where(and(eq(period_expenses.team_id, teamId), eq(period_expenses.account, from)))
 
-    const { data: s } = await supabase.from('settings')
-      .select('tithe_account, savings_account, tax_account, profit_account, fun_money_account')
-      .eq('team_id', teamId).single()
+    const [s] = await db
+      .select({
+        tithe_account: settings.tithe_account,
+        savings_account: settings.savings_account,
+        tax_account: settings.tax_account,
+        profit_account: settings.profit_account,
+        fun_money_account: settings.fun_money_account,
+      })
+      .from(settings)
+      .where(eq(settings.team_id, teamId))
     if (s) {
       const patch: Record<string, string> = {}
       for (const k of ['tithe_account', 'savings_account', 'tax_account', 'profit_account', 'fun_money_account'] as const) {
         if (s[k] === from) patch[k] = name
       }
       if (Object.keys(patch).length) {
-        await supabase.from('settings')
-          .update({ ...patch, updated_at: now })
-          .eq('team_id', teamId)
+        await db.update(settings)
+          .set({ ...patch, updated_at: now })
+          .where(eq(settings.team_id, teamId))
       }
     }
   }
@@ -182,33 +167,22 @@ export async function updateAccount(id: string, name: string) {
 }
 
 export async function deleteAccount(id: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { error } = await supabase
-    .from('accounts')
-    .delete()
-    .eq('id', id)
-    .eq('team_id', teamId)
-
-  if (error) throw new Error(`Failed to delete account: ${error.message}`)
+  await db.delete(accounts).where(and(eq(accounts.id, id), eq(accounts.team_id, teamId)))
 
   revalidatePath('/settings')
   revalidatePath('/base-budget')
 }
 
 export async function reorderAccounts(ids: string[]) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
   for (let i = 0; i < ids.length; i++) {
-    const { error } = await supabase
-      .from('accounts')
-      .update({ sort_order: i, updated_at: new Date().toISOString() })
-      .eq('id', ids[i])
-      .eq('team_id', teamId)
-
-    if (error) throw new Error(`Failed to reorder accounts: ${error.message}`)
+    await db
+      .update(accounts)
+      .set({ sort_order: i, updated_at: new Date().toISOString() })
+      .where(and(eq(accounts.id, ids[i]), eq(accounts.team_id, teamId)))
   }
 
   revalidatePath('/settings')
@@ -216,38 +190,31 @@ export async function reorderAccounts(ids: string[]) {
 
 // ── Priority Categories CRUD ─────────────────────────────────────────────────
 
-export async function getPriorityCategories() {
-  const supabase = await createClient()
+export async function getPriorityCategories(): Promise<PriorityCategoryRecord[]> {
   const teamId = await getUserTeamId()
 
-  const { data, error } = await supabase
-    .from('priority_categories')
-    .select('*')
-    .eq('team_id', teamId)
-    .order('sort_order', { ascending: true })
-
-  if (error) throw new Error(`Failed to fetch priority categories: ${error.message}`)
-  return data
+  return (await db
+    .select()
+    .from(priority_categories)
+    .where(eq(priority_categories.team_id, teamId))
+    .orderBy(asc(priority_categories.sort_order))) as PriorityCategoryRecord[]
 }
 
 export async function createPriorityCategory(name: string, colorKey: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { data: existing } = await supabase
-    .from('priority_categories')
-    .select('sort_order')
-    .eq('team_id', teamId)
-    .order('sort_order', { ascending: false })
+  const existing = await db
+    .select({ sort_order: priority_categories.sort_order })
+    .from(priority_categories)
+    .where(eq(priority_categories.team_id, teamId))
+    .orderBy(desc(priority_categories.sort_order))
     .limit(1)
 
-  const nextOrder = existing && existing.length > 0 ? existing[0].sort_order + 1 : 0
+  const nextOrder = existing.length > 0 ? existing[0].sort_order + 1 : 0
 
-  const { error } = await supabase
-    .from('priority_categories')
-    .insert({ team_id: teamId, name, color_key: colorKey, sort_order: nextOrder })
-
-  if (error) throw new Error(`Failed to create priority category: ${error.message}`)
+  await db
+    .insert(priority_categories)
+    .values({ team_id: teamId, name, color_key: colorKey, sort_order: nextOrder })
 
   revalidatePath('/settings')
   revalidatePath('/base-budget')
@@ -255,38 +222,32 @@ export async function createPriorityCategory(name: string, colorKey: string) {
 }
 
 export async function updatePriorityCategory(id: string, name: string, colorKey: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
   // Old name → so we can propagate the rename across denormalized text columns.
-  const { data: existing } = await supabase
-    .from('priority_categories')
-    .select('name')
-    .eq('id', id)
-    .eq('team_id', teamId)
-    .single()
+  const [existing] = await db
+    .select({ name: priority_categories.name })
+    .from(priority_categories)
+    .where(and(eq(priority_categories.id, id), eq(priority_categories.team_id, teamId)))
   const from = existing?.name ?? null
 
-  const { error } = await supabase
-    .from('priority_categories')
-    .update({ name, color_key: colorKey, updated_at: new Date().toISOString() })
-    .eq('id', id)
-    .eq('team_id', teamId)
-
-  if (error) throw new Error(`Failed to update priority category: ${error.message}`)
+  await db
+    .update(priority_categories)
+    .set({ name, color_key: colorKey, updated_at: new Date().toISOString() })
+    .where(and(eq(priority_categories.id, id), eq(priority_categories.team_id, teamId)))
 
   // Category names are stored as text on expenses + requests — keep them in sync.
   if (from && from !== name) {
     const now = new Date().toISOString()
-    await supabase.from('base_budget_items')
-      .update({ priority_category: name, updated_at: now })
-      .eq('team_id', teamId).eq('priority_category', from)
-    await supabase.from('period_expenses')
-      .update({ priority_category: name, updated_at: now })
-      .eq('team_id', teamId).eq('priority_category', from)
-    await supabase.from('budget_requests')
-      .update({ priority_category: name, updated_at: now })
-      .eq('team_id', teamId).eq('priority_category', from)
+    await db.update(base_budget_items)
+      .set({ priority_category: name, updated_at: now })
+      .where(and(eq(base_budget_items.team_id, teamId), eq(base_budget_items.priority_category, from)))
+    await db.update(period_expenses)
+      .set({ priority_category: name, updated_at: now })
+      .where(and(eq(period_expenses.team_id, teamId), eq(period_expenses.priority_category, from)))
+    await db.update(budget_requests)
+      .set({ priority_category: name, updated_at: now })
+      .where(and(eq(budget_requests.team_id, teamId), eq(budget_requests.priority_category, from)))
   }
 
   revalidatePath('/settings')
@@ -296,16 +257,11 @@ export async function updatePriorityCategory(id: string, name: string, colorKey:
 }
 
 export async function deletePriorityCategory(id: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { error } = await supabase
-    .from('priority_categories')
-    .delete()
-    .eq('id', id)
-    .eq('team_id', teamId)
-
-  if (error) throw new Error(`Failed to delete priority category: ${error.message}`)
+  await db
+    .delete(priority_categories)
+    .where(and(eq(priority_categories.id, id), eq(priority_categories.team_id, teamId)))
 
   revalidatePath('/settings')
   revalidatePath('/base-budget')
@@ -313,17 +269,13 @@ export async function deletePriorityCategory(id: string) {
 }
 
 export async function reorderPriorityCategories(ids: string[]) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
   for (let i = 0; i < ids.length; i++) {
-    const { error } = await supabase
-      .from('priority_categories')
-      .update({ sort_order: i, updated_at: new Date().toISOString() })
-      .eq('id', ids[i])
-      .eq('team_id', teamId)
-
-    if (error) throw new Error(`Failed to reorder priority categories: ${error.message}`)
+    await db
+      .update(priority_categories)
+      .set({ sort_order: i, updated_at: new Date().toISOString() })
+      .where(and(eq(priority_categories.id, ids[i]), eq(priority_categories.team_id, teamId)))
   }
 
   revalidatePath('/settings')

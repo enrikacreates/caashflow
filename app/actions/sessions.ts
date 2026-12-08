@@ -1,7 +1,8 @@
 'use server'
 
-import { createClient } from '@/lib/supabase/server'
-import { getUserTeamId } from '@/lib/supabase/helpers'
+import { and, count, desc, eq, inArray, isNotNull } from 'drizzle-orm'
+import { db, schema } from '@/lib/db'
+import { getWritableTeamId } from '@/lib/session'
 import { revalidatePath } from 'next/cache'
 import type { DeductionOverrides } from '@/lib/types'
 import { clearAllPayNow } from '@/app/actions/period-expenses'
@@ -23,18 +24,15 @@ function revalidatePeriod(periodId: string) {
  * forward; fixed-$ overrides and set-aside checkmarks start fresh.
  */
 export async function startNewSession(periodId: string, sessionDate: string): Promise<number> {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { data: latest, error: latestError } = await supabase
-    .from('budget_sessions')
-    .select('seq, deduction_overrides, deduction_cash')
-    .eq('period_id', periodId)
-    .eq('team_id', teamId)
-    .order('seq', { ascending: false })
+  const bs = schema.budget_sessions
+  const [latest] = await db
+    .select({ seq: bs.seq, deduction_overrides: bs.deduction_overrides, deduction_cash: bs.deduction_cash })
+    .from(bs)
+    .where(and(eq(bs.period_id, periodId), eq(bs.team_id, teamId)))
+    .orderBy(desc(bs.seq))
     .limit(1)
-    .maybeSingle()
-  if (latestError) throw new Error(`Failed to load sessions: ${latestError.message}`)
 
   const prevOverrides = (latest?.deduction_overrides ?? {}) as DeductionOverrides
   const carried: DeductionOverrides = {}
@@ -43,7 +41,7 @@ export async function startNewSession(periodId: string, sessionDate: string): Pr
   }
 
   const seq = (latest?.seq ?? 0) + 1
-  const { error } = await supabase.from('budget_sessions').insert({
+  await db.insert(bs).values({
     team_id: teamId,
     period_id: periodId,
     seq,
@@ -51,9 +49,8 @@ export async function startNewSession(periodId: string, sessionDate: string): Pr
     deduction_overrides: carried,
     deduction_cash: latest?.deduction_cash ?? {},
   })
-  if (error) throw new Error(`Failed to start session: ${error.message}`)
 
-  await refillWeeklyBills(supabase, teamId, periodId)
+  await refillWeeklyBills(teamId, periodId)
   revalidatePeriod(periodId)
   return seq
 }
@@ -63,35 +60,34 @@ export async function startNewSession(periodId: string, sessionDate: string): Pr
  * has been settled, a fresh unfunded copy at the Baseline amount joins the month pool. A
  * weekly bill that still has an open line is left alone, so it never doubles up.
  */
-async function refillWeeklyBills(
-  supabase: Awaited<ReturnType<typeof createClient>>,
-  teamId: string,
-  periodId: string
-) {
-  const { data: lines, error } = await supabase
-    .from('period_expenses')
-    .select('*')
-    .eq('period_id', periodId)
-    .eq('team_id', teamId)
-    .eq('frequency', 'Weekly')
-    .not('base_item_id', 'is', null)
-    .order('created_at', { ascending: false })
-  if (error || !lines?.length) return
+async function refillWeeklyBills(teamId: string, periodId: string) {
+  const pe = schema.period_expenses
+  const lines = await db
+    .select()
+    .from(pe)
+    .where(and(
+      eq(pe.period_id, periodId),
+      eq(pe.team_id, teamId),
+      eq(pe.frequency, 'Weekly'),
+      isNotNull(pe.base_item_id),
+    ))
+    .orderBy(desc(pe.created_at))
+  if (!lines.length) return
 
   const isOpen = (l: { is_complete: boolean; cleared: boolean; paid_outside: boolean | null }) =>
     !l.is_complete && !l.cleared && !l.paid_outside
   const byItem = new Map<string, typeof lines>()
-  for (const l of lines) byItem.set(l.base_item_id, [...(byItem.get(l.base_item_id) ?? []), l])
+  for (const l of lines) byItem.set(l.base_item_id!, [...(byItem.get(l.base_item_id!) ?? []), l])
   const settled = [...byItem.entries()].filter(([, ls]) => !ls.some(isOpen)).map(([id, ls]) => ({ id, latest: ls[0] }))
   if (!settled.length) return
 
   // Baseline sets the amount; a bill archived or moved off Weekly there doesn't come back
-  const { data: items } = await supabase
-    .from('base_budget_items')
-    .select('id, default_amount, frequency, archived_at')
-    .eq('team_id', teamId)
-    .in('id', settled.map((s) => s.id))
-  const live = new Map((items ?? []).filter((i) => i.frequency === 'Weekly' && !i.archived_at).map((i) => [i.id, i]))
+  const bi = schema.base_budget_items
+  const items = await db
+    .select({ id: bi.id, default_amount: bi.default_amount, frequency: bi.frequency, archived_at: bi.archived_at })
+    .from(bi)
+    .where(and(eq(bi.team_id, teamId), inArray(bi.id, settled.map((s) => s.id))))
+  const live = new Map(items.filter((i) => i.frequency === 'Weekly' && !i.archived_at).map((i) => [i.id, i]))
 
   const fresh = settled.flatMap(({ id, latest: l }) => {
     const item = live.get(id)
@@ -123,7 +119,7 @@ async function refillWeeklyBills(
       paid_amount: 0,
     }]
   })
-  if (fresh.length) await supabase.from('period_expenses').insert(fresh)
+  if (fresh.length) await db.insert(pe).values(fresh)
 }
 
 /**
@@ -132,18 +128,16 @@ async function refillWeeklyBills(
  * were never funded, so they move along to the new session. Any bill can be reopened from its row.
  */
 export async function closeOutAndStartSession(periodId: string, sessionId: string, sessionDate: string): Promise<number> {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { data: newest, error } = await supabase
-    .from('budget_sessions')
-    .select('id')
-    .eq('period_id', periodId)
-    .eq('team_id', teamId)
-    .order('seq', { ascending: false })
+  const bs = schema.budget_sessions
+  const [newest] = await db
+    .select({ id: bs.id })
+    .from(bs)
+    .where(and(eq(bs.period_id, periodId), eq(bs.team_id, teamId)))
+    .orderBy(desc(bs.seq))
     .limit(1)
-    .single()
-  if (error) throw new Error(`Failed to load sessions: ${error.message}`)
+  if (!newest) throw new Error('Failed to load sessions: no session found')
   if (newest.id !== sessionId) throw new Error('Only the newest session can be closed out')
 
   await clearAllPayNow(periodId, sessionId)
@@ -156,19 +150,14 @@ export async function updateSession(
   periodId: string,
   data: { name?: string | null; session_date?: string }
 ) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const update: Record<string, unknown> = { updated_at: new Date().toISOString() }
+  const update: Partial<typeof schema.budget_sessions.$inferInsert> = { updated_at: new Date().toISOString() }
   if (data.name !== undefined) update.name = data.name?.trim() || null
   if (data.session_date) update.session_date = data.session_date
 
-  const { error } = await supabase
-    .from('budget_sessions')
-    .update(update)
-    .eq('id', sessionId)
-    .eq('team_id', teamId)
-  if (error) throw new Error(`Failed to update session: ${error.message}`)
+  const bs = schema.budget_sessions
+  await db.update(bs).set(update).where(and(eq(bs.id, sessionId), eq(bs.team_id, teamId)))
 
   revalidatePeriod(periodId)
 }
@@ -178,30 +167,34 @@ export async function updateSession(
  * has no income, adjustments, or funded bills — so nothing is ever lost.
  */
 export async function removeEmptySession(sessionId: string, periodId: string) {
-  const supabase = await createClient()
-  const teamId = await getUserTeamId()
+  const teamId = await getWritableTeamId()
 
-  const { data: sessions } = await supabase
-    .from('budget_sessions')
-    .select('id, seq')
-    .eq('period_id', periodId)
-    .eq('team_id', teamId)
-    .order('seq', { ascending: false })
-  if (!sessions || sessions.length < 2 || sessions[0].id !== sessionId) {
+  const bs = schema.budget_sessions
+  const sessions = await db
+    .select({ id: bs.id, seq: bs.seq })
+    .from(bs)
+    .where(and(eq(bs.period_id, periodId), eq(bs.team_id, teamId)))
+    .orderBy(desc(bs.seq))
+  if (sessions.length < 2 || sessions[0].id !== sessionId) {
     throw new Error('Only the newest session can be removed, and a budget always keeps one session')
   }
 
+  // The session was just checked to be this team's newest, so counting by session_id is scoped
+  const tables = [
+    schema.period_manual_income,
+    schema.period_linked_invoices,
+    schema.period_adjustments,
+    schema.period_expenses,
+    schema.period_expense_payments,
+  ]
   const counts = await Promise.all(
-    ['period_manual_income', 'period_linked_invoices', 'period_adjustments', 'period_expenses', 'period_expense_payments'].map(
-      (table) => supabase.from(table).select('id', { count: 'exact', head: true }).eq('session_id', sessionId)
-    )
+    tables.map((t) => db.select({ n: count() }).from(t).where(eq(t.session_id, sessionId)))
   )
-  if (counts.some((c) => (c.count ?? 0) > 0)) {
+  if (counts.some(([c]) => (c?.n ?? 0) > 0)) {
     throw new Error('This session already has income or funded bills')
   }
 
-  const { error } = await supabase.from('budget_sessions').delete().eq('id', sessionId).eq('team_id', teamId)
-  if (error) throw new Error(`Failed to remove session: ${error.message}`)
+  await db.delete(bs).where(and(eq(bs.id, sessionId), eq(bs.team_id, teamId)))
 
   revalidatePeriod(periodId)
 }
