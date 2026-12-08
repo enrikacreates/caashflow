@@ -4,10 +4,10 @@ import { useOptimistic, useState, useTransition, useEffect } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { localToday } from '@/lib/sessions'
 import { useSearchParams, useRouter } from 'next/navigation'
-import { restoreBaseItem, deleteBaseBudgetItem, resetBaseBudgetToDefaults, setBaseItemTrackSpending, reorderBaseItems } from '@/app/actions/base-budget'
+import { archiveBaseItem, restoreBaseItem, deleteBaseBudgetItem, resetBaseBudgetToDefaults, setBaseItemTrackSpending, reorderBaseItems } from '@/app/actions/base-budget'
 import { startDragReorder } from '@/lib/dragReorder'
 import DotCorner from '@/components/ui/DotCorner'
-import { notifyError } from '@/lib/toast'
+import { notifyError, notifyUndo } from '@/lib/toast'
 import { formatCurrency, getPriorityColor, linkHref } from '@/lib/utils'
 import type { BaseBudgetItem, Frequency, Account, PriorityCategoryRecord } from '@/lib/types'
 import ExpenseFormModal from './ExpenseFormModal'
@@ -160,6 +160,22 @@ export default function BaseBudgetClient({ items, archivedItems, accounts, categ
       catch { notifyError('Could not restore that bill. Please try again.') }
     })
 
+  // One tap, no confirm: archiving is reversible (Undo, or Restore in Archived below).
+  // Bills you switch on and off, like a streaming service, come and go without retyping.
+  const handleArchive = (item: BaseBudgetItem) =>
+    startTransition(async () => {
+      applyItemsOpt({ kind: 'delete', id: item.id })
+      try {
+        await archiveBaseItem(item.id, localToday().slice(0, 7))
+        notifyUndo(`Archived ${item.name}`, () =>
+          startTransition(async () => {
+            try { await restoreBaseItem(item.id, localToday().slice(0, 7)) }
+            catch { notifyError('Could not restore that bill. Please try again.') }
+          })
+        )
+      } catch { notifyError('Could not archive that bill. Please try again.') }
+    })
+
   const handleReset = () => {
     if (!confirm('Reset all base budget items to defaults? This will delete your current items.')) return
     startTransition(async () => {
@@ -279,6 +295,9 @@ export default function BaseBudgetClient({ items, archivedItems, accounts, categ
                         <div className="flex gap-2">
                           <button onClick={(e) => { e.stopPropagation(); setEditItem(item); setModalOpen(true) }}
                             className="text-caption text-primary font-semibold hover:underline">Edit</button>
+                          <button onClick={(e) => { e.stopPropagation(); handleArchive(item) }}
+                            title="Archive: off for now, back with one tap from Archived below"
+                            className="text-caption text-text-muted hover:text-text-heading font-semibold transition-colors">Archive</button>
                           <button onClick={(e) => { e.stopPropagation(); handleDelete(item.id, item.name) }}
                             className="text-caption text-text-muted hover:text-warning font-semibold transition-colors">Delete</button>
                         </div>
