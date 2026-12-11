@@ -2,11 +2,23 @@
 
 import { useState, useTransition } from 'react'
 import { updateSettings } from '@/app/actions/settings'
-import type { Settings, Account } from '@/lib/types'
+import type { Settings, Account, DeductionKey } from '@/lib/types'
+import { isGrossBasis } from '@/lib/calculations'
 
 export default function SettingsForm({ settings, accounts }: { settings: Settings; accounts: Account[] }) {
   const [isPending, startTransition] = useTransition()
   const [saved, setSaved] = useState(false)
+  // Which deductions come off the top (after fees, before the rest)
+  const [top, setTop] = useState<Set<DeductionKey>>(
+    new Set((['tithe', 'savings', 'tax', 'profit', 'fun_money'] as const).filter((k) => isGrossBasis(k, null, settings)))
+  )
+  const setBasis = (k: DeductionKey, isTop: boolean) =>
+    setTop((prev) => {
+      const next = new Set(prev)
+      if (isTop) next.add(k)
+      else next.delete(k)
+      return next
+    })
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
@@ -29,17 +41,47 @@ export default function SettingsForm({ settings, accounts }: { settings: Setting
         <p className="text-caption text-text-muted mb-4">
           Set each deduction&apos;s rate and the account it&apos;s set aside into. The account feeds the Account Transfers breakdown.
         </p>
+        {/* Profit First order */}
+        <div className="rounded-lg bg-surface-mint/60 px-4 py-3 mb-4 text-caption text-text-heading">
+          <div className="font-bold mb-1">The order money comes out</div>
+          <ol className="flex flex-wrap items-center gap-x-2 gap-y-1 text-text-muted">
+            <li><span className="font-bold text-text-heading">1. Fees</span> (adjustments checked Gross, like Stripe)</li>
+            <li aria-hidden>→</li>
+            <li><span className="font-bold text-text-heading">2. Top</span> (like taxes, from what&apos;s left after fees)</li>
+            <li aria-hidden>→</li>
+            <li><span className="font-bold text-text-heading">3. Net</span> (everything else, from what&apos;s left)</li>
+          </ol>
+          <p className="text-text-muted mt-1">Pick Top or Net for each deduction below. Any budget can still flip one.</p>
+        </div>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
             {([
-              { pctName: 'tithe_percentage', acctName: 'tithe_account', label: 'Tithe', pct: settings.tithe_percentage, acct: settings.tithe_account },
-              { pctName: 'savings_percentage', acctName: 'savings_account', label: 'Savings', pct: settings.savings_percentage, acct: settings.savings_account },
-              { pctName: 'tax_percentage', acctName: 'tax_account', label: 'Tax', pct: settings.tax_percentage, acct: settings.tax_account },
-              { pctName: 'profit_percentage', acctName: 'profit_account', label: 'Profit', pct: settings.profit_percentage, acct: settings.profit_account },
-              { pctName: 'fun_money_percentage', acctName: 'fun_money_account', label: 'Giving', pct: settings.fun_money_percentage, acct: settings.fun_money_account },
-            ] as const).map(({ pctName, acctName, label, pct, acct }) => (
+              { key: 'tithe', pctName: 'tithe_percentage', acctName: 'tithe_account', label: 'Tithe', pct: settings.tithe_percentage, acct: settings.tithe_account },
+              { key: 'savings', pctName: 'savings_percentage', acctName: 'savings_account', label: 'Savings', pct: settings.savings_percentage, acct: settings.savings_account },
+              { key: 'tax', pctName: 'tax_percentage', acctName: 'tax_account', label: 'Tax', pct: settings.tax_percentage, acct: settings.tax_account },
+              { key: 'profit', pctName: 'profit_percentage', acctName: 'profit_account', label: 'Profit', pct: settings.profit_percentage, acct: settings.profit_account },
+              { key: 'fun_money', pctName: 'fun_money_percentage', acctName: 'fun_money_account', label: 'Giving', pct: settings.fun_money_percentage, acct: settings.fun_money_account },
+            ] as const).map(({ key, pctName, acctName, label, pct, acct }) => (
               <div key={pctName}>
-                <label className="block text-caption font-semibold text-text-heading mb-1">{label} %</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-caption font-semibold text-text-heading">{label} %</label>
+                  <input type="hidden" name={`${key}_top`} value={top.has(key) ? '1' : '0'} />
+                  <div className="flex rounded-full overflow-hidden bg-surface-beige">
+                    {(['top', 'net'] as const).map((b) => (
+                      <button
+                        key={b}
+                        type="button"
+                        onClick={() => setBasis(key, b === 'top')}
+                        title={b === 'top' ? 'Top: comes out after fees, before the Net deductions' : 'Net: comes out of what is left after fees and Top'}
+                        className={`px-2 py-0.5 text-[10px] font-bold transition-colors ${
+                          top.has(key) === (b === 'top') ? 'bg-primary-teal text-white' : 'text-text-muted hover:text-text-heading'
+                        }`}
+                      >
+                        {b === 'top' ? 'Top' : 'Net'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <input
                   type="number"
                   name={pctName}

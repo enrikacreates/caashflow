@@ -1,5 +1,6 @@
 'use server'
 
+import { DEDUCTION_KEYS } from '@/lib/calculations'
 import { db, schema } from '@/lib/db'
 import type { Account, PriorityCategoryRecord, Settings } from '@/lib/types'
 import { getUserTeamId, getWritableTeamId } from '@/lib/session'
@@ -42,6 +43,7 @@ export async function updateSettings(formData: FormData) {
     fun_money_account: acct('fun_money_account'),
     monthly_expense_goal: expenseGoalRaw ? parseFloat(expenseGoalRaw) || null : null,
     monthly_income_goal: incomeGoalRaw ? parseFloat(incomeGoalRaw) || null : null,
+    deduction_top: DEDUCTION_KEYS.filter((k) => formData.get(`${k}_top`) === '1'),
     updated_at: new Date().toISOString(),
   }
 

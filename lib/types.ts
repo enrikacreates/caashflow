@@ -34,6 +34,8 @@ export interface Settings {
   fun_money_percentage: number
   monthly_expense_goal: number | null
   monthly_income_goal: number | null
+  // Deductions taken off the top (after fees, before the rest), Profit First style
+  deduction_top: DeductionKey[] | null
   // Account each deduction is set aside into — feeds the Account Transfers breakdown
   tithe_account: string | null
   savings_account: string | null
@@ -103,6 +105,8 @@ export interface PeriodAdjustment {
   session_id: string | null
   amount: number
   note: string | null
+  /** Off the top: comes out of gross before the percentages (e.g. Stripe fees) */
+  off_top: boolean
   sort_order: number
   created_at: string
   updated_at: string
@@ -406,6 +410,13 @@ export interface DeductionOverrides {
   tax_amount?: number
   profit_amount?: number
   fun_money_amount?: number
+  // Basis: 1 = taken from gross (off the top), 0 = from net. Unset = default
+  // (tax off the top, the rest from net)
+  tithe_gross?: number
+  savings_gross?: number
+  tax_gross?: number
+  profit_gross?: number
+  fun_money_gross?: number
 }
 
 export interface UserProfile {

@@ -62,11 +62,12 @@ export function summarizeSession(
 ) {
   const items = sessionIncomeItems(session.id, data.manualIncome, data.linkedInvoices)
   const income = items.reduce((s, i) => s + i.amount, 0)
-  const deductions = calculateDeductions(income, settings, session.deduction_overrides, getDeductionBases(items))
-  const adjustment = data.adjustments
-    .filter((a) => a.session_id === session.id)
-    .reduce((s, a) => s + (a.amount || 0), 0)
-  return { income, deductions, adjustment, toBudget: deductions.incomeAfterDeductions + adjustment }
+  const own = data.adjustments.filter((a) => a.session_id === session.id)
+  const offTop = own.filter((a) => a.off_top).reduce((s, a) => s + (a.amount || 0), 0)
+  const deductions = calculateDeductions(income, settings, session.deduction_overrides, getDeductionBases(items), offTop)
+  const adjustment = own.reduce((s, a) => s + (a.amount || 0), 0)
+  // incomeAfterDeductions already carries the off-the-top adjustments
+  return { income, deductions, adjustment, toBudget: deductions.incomeAfterDeductions + (adjustment - offTop) }
 }
 
 /**

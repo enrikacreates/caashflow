@@ -72,28 +72,70 @@ export function getDeductionBases(
   return bases
 }
 
+/** Deductions that come off the top (after fees, before the rest) unless toggled otherwise. */
+export const GROSS_BY_DEFAULT: readonly DeductionKey[] = ['tax']
+
+/** Override key holding a deduction's basis: 1 = gross (off the top), 0 = net. */
+export const basisKey = (key: DeductionKey) => `${key}_gross` as keyof DeductionOverrides
+
+/**
+ * Is this deduction taken off the top (after fees, before the Net ones)?
+ * A budget's own toggle wins, then the team default in Settings, then tax-only.
+ */
+export function isGrossBasis(key: DeductionKey, overrides?: DeductionOverrides | null, settings?: Pick<Settings, 'deduction_top'> | null): boolean {
+  const v = overrides?.[basisKey(key)]
+  if (v === 0 || v === 1) return v === 1
+  if (settings?.deduction_top) return settings.deduction_top.includes(key)
+  return GROSS_BY_DEFAULT.includes(key)
+}
+
 /**
  * `income` is the gross; `bases` (optional) narrows what each deduction is taken
  * from. Without bases every deduction applies to the full income.
+ *
+ * Profit First order, three steps:
+ *   1. Fees: `offTopAdjustment` (signed; Stripe processing etc. are negative)
+ *      comes out of gross first. What's left is "after fees".
+ *   2. Off the top: top-basis deductions (tax by default) are taken from after fees.
+ *      What's left is net.
+ *   3. Net-basis deductions (tithe, savings, profit, giving by default) are taken
+ *      from net.
+ * Each income item's base (skip_deductions) is scaled down by the same ratio.
  */
 export function calculateDeductions(
   income: number,
   settings: Settings,
   overrides?: DeductionOverrides | null,
-  bases?: Partial<Record<DeductionKey, number>>
+  bases?: Partial<Record<DeductionKey, number>>,
+  offTopAdjustment = 0
 ) {
-  const base = (key: DeductionKey) => bases?.[key] ?? income
-  const titheD = getEffectiveDeduction(base('tithe'), overrides, settings, 'tithe_percentage', 'tithe_amount')
-  const savingsD = getEffectiveDeduction(base('savings'), overrides, settings, 'savings_percentage', 'savings_amount')
-  const taxD = getEffectiveDeduction(base('tax'), overrides, settings, 'tax_percentage', 'tax_amount')
-  const profitD = getEffectiveDeduction(base('profit'), overrides, settings, 'profit_percentage', 'profit_amount')
-  const funMoneyD = getEffectiveDeduction(base('fun_money'), overrides, settings, 'fun_money_percentage', 'fun_money_amount')
+  const grossBase = (key: DeductionKey) => bases?.[key] ?? income
+  const resolve = (key: DeductionKey, base: number) =>
+    getEffectiveDeduction(base, overrides, settings, `${key}_percentage` as keyof DeductionOverrides, `${key}_amount` as keyof DeductionOverrides)
+
+  const afterFees = income + offTopAdjustment
+  const feeRatio = income > 0 ? Math.max(0, afterFees) / income : 0
+  const gross: Partial<Record<DeductionKey, EffectiveDeduction>> = {}
+  for (const key of DEDUCTION_KEYS) if (isGrossBasis(key, overrides, settings)) gross[key] = resolve(key, grossBase(key) * feeRatio)
+  const offTopDeductions = Object.values(gross).reduce((s, d) => s + (d?.amount ?? 0), 0)
+
+  const net = afterFees - offTopDeductions
+  const ratio = income > 0 ? Math.max(0, net) / income : 0
+  const all = {} as Record<DeductionKey, EffectiveDeduction>
+  for (const key of DEDUCTION_KEYS) all[key] = gross[key] ?? resolve(key, grossBase(key) * ratio)
+
+  const titheD = all.tithe
+  const savingsD = all.savings
+  const taxD = all.tax
+  const profitD = all.profit
+  const funMoneyD = all.fun_money
 
   const tithe = titheD.amount
   const savings = savingsD.amount
   const taxes = taxD.amount
   const profit = profitD.amount
   const funMoney = funMoneyD.amount
+  const total = tithe + savings + taxes + profit + funMoney
 
   return {
     tithe,
@@ -101,8 +143,14 @@ export function calculateDeductions(
     taxes,
     profit,
     funMoney,
-    total: tithe + savings + taxes + profit + funMoney,
-    incomeAfterDeductions: income - tithe - savings - taxes - profit - funMoney,
+    total,
+    /** Gross minus fees */
+    afterFees,
+    /** After fees minus off-the-top deductions (tax by default) */
+    net,
+    offTopAdjustment,
+    offTopDeductions,
+    incomeAfterDeductions: income + offTopAdjustment - total,
     percentages: {
       titheP: titheD.percentage,
       savingsP: savingsD.percentage,

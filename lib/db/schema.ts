@@ -23,6 +23,7 @@ export const settings = pgTable("settings", {
 	tax_account: text(),
 	profit_account: text(),
 	fun_money_account: text(),
+	deduction_top: text().array().default(["tax"]),
 	income_month_answers: jsonb().default({}).notNull(),
 	house_rules_seeded: boolean().default(false).notNull(),
 }, (table) => [
@@ -423,6 +424,7 @@ export const period_adjustments = pgTable("period_adjustments", {
 	period_id: uuid().notNull(),
 	amount: numeric({ mode: 'number' }).default(0).notNull(),
 	note: text(),
+	off_top: boolean().default(false).notNull(),
 	sort_order: integer().default(0).notNull(),
 	created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
 	updated_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),

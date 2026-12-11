@@ -41,12 +41,13 @@ import {
   setDeductionPaid,
   setDeductionCash,
   setEventDeductions,
+  setAdjustmentOffTop,
 } from '@/app/actions/period-expenses'
 import { smallConfetti, bigConfetti } from '@/lib/confetti'
 import { notifyError, notifyUndo } from '@/lib/toast'
 import { formatCurrency, formatDate, getOwedAmount, getPriorityPill, linkHref } from '@/lib/utils'
 import BudgetSummaryBar from '@/components/dashboard/BudgetSummaryBar'
-import { calculateDeductions, getDeductionBases, DEDUCTION_KEYS, calculatePayNowTotal, calculateAccountTransferDetail, getDeductionAccountAllocations, getBudgetedAmount, isFullyPaid, calculatePeriodPaymentSummary, getSpentSoFar } from '@/lib/calculations'
+import { calculateDeductions, getDeductionBases, isGrossBasis, basisKey, DEDUCTION_KEYS, calculatePayNowTotal, calculateAccountTransferDetail, getDeductionAccountAllocations, getBudgetedAmount, isFullyPaid, calculatePeriodPaymentSummary, getSpentSoFar } from '@/lib/calculations'
 import type { DeductionMode } from '@/lib/calculations'
 import SavingsAllocationSection from '@/components/period-detail/SavingsAllocationSection'
 import PeriodRequestsPanel from '@/components/period-detail/PeriodRequestsPanel'
@@ -239,6 +240,8 @@ export default function PeriodDetailClient({
   const [capMode, setCapMode] = useState<'flat' | 'target'>('flat')
   const [capAmount, setCapAmount] = useState('')
   const [capNote, setCapNote] = useState('')
+  // New adjustment comes off the top (from gross, before the percentages)
+  const [capOffTop, setCapOffTop] = useState(false)
   const [justCaptured, setJustCaptured] = useState(false)
 
   // ─── Optimistic overlays — toggles flip instantly; server reconciles on revalidate ──
@@ -328,8 +331,10 @@ export default function PeriodDetailClient({
       u:
         | { kind: 'add'; row: PeriodAdjustment }
         | { kind: 'remove'; id: string }
+        | { kind: 'offTop'; id: string; on: boolean }
     ) => {
       if (u.kind === 'add') return [...state, u.row]
+      if (u.kind === 'offTop') return state.map((a) => (a.id === u.id ? { ...a, off_top: u.on } : a))
       return state.filter((a) => a.id !== u.id)
     }
   )
@@ -428,11 +433,14 @@ export default function PeriodDetailClient({
       .map((li) => ({ amount: li.invoices.amount, skip_deductions: li.skip_deductions })),
   ]
   const sessionIncome = incomeItems.reduce((s, i) => s + i.amount, 0)
+  // Off-the-top adjustments (e.g. Stripe fees) come out of gross before the percentages
+  const offTopAdjustment = optAdjustments.filter((a) => a.off_top).reduce((s, a) => s + (a.amount || 0), 0)
   const deductions = calculateDeductions(
     sessionIncome,
     settings,
     overridesLocal,
-    getDeductionBases(incomeItems)
+    getDeductionBases(incomeItems),
+    offTopAdjustment
   )
   // Every budget shows deductions, events included (event income still starts
   // with deductions skipped, so the card reads $0 until some income takes them)
@@ -461,12 +469,11 @@ export default function PeriodDetailClient({
     cashByAccount[settings.fun_money_account] = (cashByAccount[settings.fun_money_account] || 0) + deductions.funMoney
   }
   const totalCash = Object.values(cashByAccount).reduce((s, v) => s + v, 0)
-  // Adjustments reduce/raise what's left to budget — deductions stay on the full check
+  // Adjustments reduce/raise what's left to budget. Off-the-top ones are already
+  // in incomeAfterDeductions (they came out of gross), so only add the rest here.
   const adjustment = optAdjustments.reduce((sum, a) => sum + (a.amount || 0), 0)
-  // Without deductions (events, unless opted in) every contributed dollar is
-  // available to spend. With deductions on, net out tithe/savings/tax/etc first.
   const availableToBudget = showDeductions
-    ? deductions.incomeAfterDeductions + adjustment
+    ? deductions.incomeAfterDeductions + (adjustment - offTopAdjustment)
     : sessionIncome + adjustment
   // Still projected = this month's invoices not yet received — income still expected to land
   const periodMonth = period.period_month?.slice(0, 7) ?? ''
@@ -823,16 +830,28 @@ export default function PeriodDetailClient({
       session_id: session.id,
       amount: resolvedAdjAmount,
       note: capNote.trim() || null,
+      off_top: capOffTop,
       sort_order: optAdjustments.length,
       created_at: new Date(0).toISOString(),
       updated_at: new Date(0).toISOString(),
     }
     startTransition(async () => {
       applyAdjustmentOpt({ kind: 'add', row: ghost })
-      try { await addAdjustment(period.id, session.id, resolvedAdjAmount, capNote.trim() || null) }
+      try { await addAdjustment(period.id, session.id, resolvedAdjAmount, capNote.trim() || null, capOffTop) }
       catch { notifyError() }
     })
   }
+
+  const handleToggleAdjustmentOffTop = (id: string, on: boolean) =>
+    startTransition(async () => {
+      applyAdjustmentOpt({ kind: 'offTop', id, on })
+      try { await setAdjustmentOffTop(id, period.id, on) }
+      catch { notifyError() }
+    })
+
+  // Gross (off the top) | Net basis for one deduction
+  const handleDeductionBasis = (key: DeductionKey, gross: boolean) =>
+    handleDeductionChange(basisKey(key), gross ? '1' : '0')
 
   const handleAdjModeToggle = (mode: 'flat' | 'target') => {
     if (mode === capMode) return
@@ -1684,7 +1703,23 @@ export default function PeriodDetailClient({
                 )}
               </div>
               {isOpen('deductions') && (<>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4 mb-4">
+              {/* Profit First order: gross → fees → taxes (top) → net, what the Net percentages come out of */}
+              {(deductions.offTopDeductions > 0 || offTopAdjustment !== 0) && (
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-4 text-caption text-text-muted">
+                  <span>Gross <span className="font-bold text-text-heading">{formatCurrency(sessionIncome)}</span></span>
+                  {offTopAdjustment !== 0 && (<>
+                    <span aria-hidden>−</span>
+                    <span>fees <span className="font-bold text-text-heading">{formatCurrency(-offTopAdjustment)}</span></span>
+                  </>)}
+                  {deductions.offTopDeductions > 0 && (<>
+                    <span aria-hidden>−</span>
+                    <span>off the top <span className="font-bold text-text-heading">{formatCurrency(deductions.offTopDeductions)}</span></span>
+                  </>)}
+                  <span aria-hidden>=</span>
+                  <span>Net <span className="font-bold text-text-heading">{formatCurrency(deductions.net)}</span></span>
+                </div>
+              )}
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4 mb-4">
                 {([
                   { pctKey: 'tithe_percentage', amtKey: 'tithe_amount', label: 'Tithe', detail: deductions.details.titheD, accountKey: 'tithe_account' },
                   { pctKey: 'savings_percentage', amtKey: 'savings_amount', label: 'Savings', detail: deductions.details.savingsD, accountKey: 'savings_account' },
@@ -1745,6 +1780,28 @@ export default function PeriodDetailClient({
                         >
                           ✓
                         </button>
+                      </div>
+                      {/* Gross (off the top) | Net basis */}
+                      <div className="flex justify-center mb-1">
+                        <div className="flex rounded-full overflow-hidden bg-surface-beige">
+                          {(['gross', 'net'] as const).map((b) => {
+                            const on = isGrossBasis(dkey as DeductionKey, overridesLocal, settings) === (b === 'gross')
+                            return (
+                              <button
+                                key={b}
+                                type="button"
+                                onClick={() => handleDeductionBasis(dkey as DeductionKey, b === 'gross')}
+                                disabled={isLocked}
+                                title={b === 'gross' ? 'Top: comes out after fees, before the Net percentages (like taxes)' : 'Net: taken after fees and Top deductions'}
+                                className={`px-2 py-0.5 text-[10px] font-bold transition-colors disabled:opacity-50 ${
+                                  on ? 'bg-primary-teal text-white' : 'text-text-muted hover:text-text-heading'
+                                }`}
+                              >
+                                {b === 'gross' ? 'Top' : 'Net'}
+                              </button>
+                            )
+                          })}
+                        </div>
                       </div>
                       <div className="flex items-center justify-center gap-1 mb-1">
                         <MathInput
@@ -1830,6 +1887,18 @@ export default function PeriodDetailClient({
                     onChange={(e) => { setCapNote(e.target.value); setJustCaptured(false) }}
                     className="block mx-auto w-20 text-[10px] text-center rounded-sm border border-border px-1.5 py-1 mt-1 focus:outline-none focus:border-primary disabled:opacity-60"
                   />
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={capOffTop}
+                    onClick={() => { setCapOffTop((v) => !v); setJustCaptured(false) }}
+                    disabled={isLocked}
+                    title="Gross: a fee that comes out of gross first, before taxes and the percentages (like Stripe processing)"
+                    className="mx-auto mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-text-muted hover:text-text-heading disabled:opacity-50"
+                  >
+                    <span className={`w-3 h-3 rounded-[3px] border flex items-center justify-center text-[8px] leading-none ${capOffTop ? 'bg-primary-teal border-primary-teal text-white' : 'border-border text-transparent'}`}>✓</span>
+                    Gross
+                  </button>
                   {capMode === 'target' && resolvedAdjAmount !== null && (
                     <div className="text-[10px] text-text-muted mt-1">adj {formatCurrency(resolvedAdjAmount)}</div>
                   )}
@@ -1881,6 +1950,18 @@ export default function PeriodDetailClient({
                           {a.note || <span className="text-text-muted italic">no note</span>}
                         </span>
                         <div className="flex items-center gap-3 shrink-0">
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={a.off_top}
+                            onClick={() => handleToggleAdjustmentOffTop(a.id, !a.off_top)}
+                            disabled={isLocked || a.id.startsWith('tmp-')}
+                            title="Gross: a fee that comes out of gross first, before taxes and the percentages"
+                            className="inline-flex items-center gap-1 text-[10px] font-bold text-text-muted hover:text-text-heading disabled:opacity-50"
+                          >
+                            <span className={`w-3 h-3 rounded-[3px] border flex items-center justify-center text-[8px] leading-none ${a.off_top ? 'bg-primary-teal border-primary-teal text-white' : 'border-border text-transparent'}`}>✓</span>
+                            Gross
+                          </button>
                           <span className={`font-bold ${a.amount < 0 ? 'text-warning' : 'text-text-heading'}`}>{formatCurrency(a.amount)}</span>
                           {!isLocked && (
                             <button onClick={() => handleRemoveAdjustment(a.id)} className="text-text-muted hover:text-warning text-[10px] disabled:opacity-50">✕</button>

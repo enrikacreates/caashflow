@@ -396,8 +396,17 @@ export async function updateDeductionOverrides(
   revalidatePath('/periods')
 }
 
+/** Flip an adjustment between off the top (from gross) and a plain +/− on what's left. */
+export async function setAdjustmentOffTop(id: string, periodId: string, on: boolean) {
+  const teamId = await getWritableTeamId()
+  await db.update(padj).set({ off_top: on, updated_at: new Date().toISOString() })
+    .where(and(eq(padj.id, id), eq(padj.team_id, teamId)))
+  revalidatePath(`/periods/${periodId}`)
+  revalidatePath('/')
+}
+
 /** Capture an adjustment line (amount + optional note) into the period ledger. */
-export async function addAdjustment(periodId: string, sessionId: string, amount: number, note: string | null) {
+export async function addAdjustment(periodId: string, sessionId: string, amount: number, note: string | null, offTop = false) {
   const teamId = await getWritableTeamId()
 
   const existing = await db
@@ -415,6 +424,7 @@ export async function addAdjustment(periodId: string, sessionId: string, amount:
     session_id: sessionId,
     amount,
     note,
+    off_top: offTop,
     sort_order: nextOrder,
   })
 

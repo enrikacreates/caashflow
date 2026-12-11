@@ -9,6 +9,8 @@ import { clearAllPayNow } from '@/app/actions/period-expenses'
 
 const PERCENT_KEYS: (keyof DeductionOverrides)[] = [
   'tithe_percentage', 'savings_percentage', 'tax_percentage', 'profit_percentage', 'fun_money_percentage',
+  // Gross/net basis carries forward too
+  'tithe_gross', 'savings_gross', 'tax_gross', 'profit_gross', 'fun_money_gross',
 ]
 
 function revalidatePeriod(periodId: string) {
