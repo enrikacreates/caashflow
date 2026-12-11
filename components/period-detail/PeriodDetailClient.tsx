@@ -840,6 +840,10 @@ export default function PeriodDetailClient({
       try { await addAdjustment(period.id, session.id, resolvedAdjAmount, capNote.trim() || null, capOffTop) }
       catch { notifyError() }
     })
+    // Clear the add row, ready for the next one
+    setCapAmount('')
+    setCapNote('')
+    setCapOffTop(false)
   }
 
   const handleToggleAdjustmentOffTop = (id: string, on: boolean) =>
@@ -1719,7 +1723,7 @@ export default function PeriodDetailClient({
                   <span>Net <span className="font-bold text-text-heading">{formatCurrency(deductions.net)}</span></span>
                 </div>
               )}
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4 mb-4">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4 mb-4">
                 {([
                   { pctKey: 'tithe_percentage', amtKey: 'tithe_amount', label: 'Tithe', detail: deductions.details.titheD, accountKey: 'tithe_account' },
                   { pctKey: 'savings_percentage', amtKey: 'savings_amount', label: 'Savings', detail: deductions.details.savingsD, accountKey: 'savings_account' },
@@ -1846,77 +1850,6 @@ export default function PeriodDetailClient({
                   )
                 })}
 
-                {/* Adjustment capture — one at a time; captured list lives in the ledger below */}
-                <div className="text-center">
-                  <div className="text-caption font-bold text-text-muted uppercase mb-1">Adjustment</div>
-                  {/* flat (±) | target (set desired left) toggle */}
-                  <div className="flex justify-center mb-1">
-                    <div className="flex rounded-full overflow-hidden bg-surface-beige">
-                      <button
-                        onClick={() => handleAdjModeToggle('flat')}
-                        disabled={isLocked}
-                        title="Flat: enter a +/− amount"
-                        className={`px-2 py-0.5 text-[10px] font-bold transition-colors disabled:opacity-50 ${capMode === 'flat' ? 'bg-text-heading text-white' : 'text-text-muted hover:text-text-heading'}`}
-                      >
-                        ±
-                      </button>
-                      <button
-                        onClick={() => handleAdjModeToggle('target')}
-                        disabled={isLocked}
-                        title="Target: enter the amount you want left and it calculates the adjustment"
-                        className={`px-2 py-0.5 text-[10px] font-bold transition-colors disabled:opacity-50 ${capMode === 'target' ? 'bg-text-heading text-white' : 'text-text-muted hover:text-text-heading'}`}
-                      >
-                        left=
-                      </button>
-                    </div>
-                  </div>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={capAmount}
-                    placeholder={capMode === 'flat' ? '-20' : String(Math.round(availableToBudget))}
-                    disabled={isLocked}
-                    onChange={(e) => { setCapAmount(e.target.value); setJustCaptured(false) }}
-                    className="block mx-auto w-20 text-center text-caption font-bold rounded-sm border border-border px-2 py-1 focus:outline-none focus:border-primary disabled:opacity-60"
-                  />
-                  <input
-                    type="text"
-                    value={capNote}
-                    placeholder="note"
-                    disabled={isLocked}
-                    onChange={(e) => { setCapNote(e.target.value); setJustCaptured(false) }}
-                    className="block mx-auto w-20 text-[10px] text-center rounded-sm border border-border px-1.5 py-1 mt-1 focus:outline-none focus:border-primary disabled:opacity-60"
-                  />
-                  <button
-                    type="button"
-                    role="checkbox"
-                    aria-checked={capOffTop}
-                    onClick={() => { setCapOffTop((v) => !v); setJustCaptured(false) }}
-                    disabled={isLocked}
-                    title="Gross: a fee that comes out of gross first, before taxes and the percentages (like Stripe processing)"
-                    className="mx-auto mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-text-muted hover:text-text-heading disabled:opacity-50"
-                  >
-                    <span className={`w-3 h-3 rounded-[3px] border flex items-center justify-center text-[8px] leading-none ${capOffTop ? 'bg-primary-teal border-primary-teal text-white' : 'border-border text-transparent'}`}>✓</span>
-                    Gross
-                  </button>
-                  {capMode === 'target' && resolvedAdjAmount !== null && (
-                    <div className="text-[10px] text-text-muted mt-1">adj {formatCurrency(resolvedAdjAmount)}</div>
-                  )}
-                  {!isLocked && (
-                    <div className="flex items-center justify-center gap-1.5 mt-1.5">
-                      <button
-                        onClick={handleCaptureAdjustment}
-                        disabled={!canCapture}
-                        className="text-[10px] text-primary font-bold hover:underline disabled:opacity-40 disabled:cursor-default"
-                      >
-                        + Add
-                      </button>
-                      {justCaptured && (
-                        <span className="text-success text-[10px] font-bold" title="Captured to the ledger below">✓</span>
-                      )}
-                    </div>
-                  )}
-                </div>
               </div>
               <div className="flex justify-between items-start pt-4 border-t border-border gap-2 flex-wrap">
                 <div>
@@ -1934,11 +1867,11 @@ export default function PeriodDetailClient({
                 </div>
               </div>
 
-              {/* Adjustments ledger — captured fees / pre-budget spends (shows when there's one) */}
-              {optAdjustments.length > 0 && (
+              {/* Adjustments ledger — fees (Gross) and pre-budget spends, with the add row at the bottom */}
+              {(optAdjustments.length > 0 || !isLocked) && (
                 <div className="mt-6 pt-4 border-t border-border">
                   <div className="flex items-center justify-between mb-2">
-                    <h3 className="text-caption font-bold uppercase text-text-muted tracking-wide">Adjustments</h3>
+                    <h3 className="text-caption font-bold uppercase text-text-muted tracking-wide">Adjustments &amp; fees</h3>
                     <span className="text-caption text-text-muted">
                       Net <span className={`font-bold ${adjustment < 0 ? 'text-warning' : 'text-text-heading'}`}>{formatCurrency(adjustment)}</span>
                     </span>
@@ -1970,6 +1903,69 @@ export default function PeriodDetailClient({
                       </div>
                     ))}
                   </div>
+
+                  {/* Add row — fee (tick Gross) or any +/− adjustment */}
+                  {!isLocked && (
+                    <form
+                      onSubmit={(e) => { e.preventDefault(); handleCaptureAdjustment() }}
+                      className={`flex flex-wrap items-center gap-2 ${optAdjustments.length > 0 ? 'mt-3 pt-3 border-t border-border/60' : ''}`}
+                    >
+                      <input
+                        type="text"
+                        value={capNote}
+                        placeholder="What is it? (e.g. Stripe fee)"
+                        onChange={(e) => { setCapNote(e.target.value); setJustCaptured(false) }}
+                        className="flex-1 min-w-[140px] text-caption rounded-sm border border-border px-3 py-1.5 focus:outline-none focus:border-primary"
+                      />
+                      <div className="flex rounded-full overflow-hidden bg-surface-beige">
+                        <button
+                          type="button"
+                          onClick={() => handleAdjModeToggle('flat')}
+                          title="Flat: enter a +/− amount"
+                          className={`px-2 py-0.5 text-[10px] font-bold transition-colors ${capMode === 'flat' ? 'bg-text-heading text-white' : 'text-text-muted hover:text-text-heading'}`}
+                        >
+                          ±
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAdjModeToggle('target')}
+                          title="Target: enter the amount you want left and it calculates the adjustment"
+                          className={`px-2 py-0.5 text-[10px] font-bold transition-colors ${capMode === 'target' ? 'bg-text-heading text-white' : 'text-text-muted hover:text-text-heading'}`}
+                        >
+                          left=
+                        </button>
+                      </div>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={capAmount}
+                        placeholder={capMode === 'flat' ? '-12.50' : String(Math.round(availableToBudget))}
+                        onChange={(e) => { setCapAmount(e.target.value); setJustCaptured(false) }}
+                        className="w-24 text-right text-caption font-bold rounded-sm border border-border px-2 py-1.5 focus:outline-none focus:border-primary"
+                      />
+                      <button
+                        type="button"
+                        role="checkbox"
+                        aria-checked={capOffTop}
+                        onClick={() => { setCapOffTop((v) => !v); setJustCaptured(false) }}
+                        title="Gross: a fee that comes out of gross first, before taxes and the percentages (like Stripe processing)"
+                        className="inline-flex items-center gap-1 text-[10px] font-bold text-text-muted hover:text-text-heading"
+                      >
+                        <span className={`w-3 h-3 rounded-[3px] border flex items-center justify-center text-[8px] leading-none ${capOffTop ? 'bg-primary-teal border-primary-teal text-white' : 'border-border text-transparent'}`}>✓</span>
+                        Gross
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={!canCapture}
+                        className="bg-primary-teal text-text-inverse rounded-full px-4 py-1.5 text-caption font-semibold hover:opacity-90 disabled:opacity-40 transition-opacity"
+                      >
+                        + Add
+                      </button>
+                      {capMode === 'target' && resolvedAdjAmount !== null && (
+                        <span className="basis-full text-[10px] text-text-muted">adjustment {formatCurrency(resolvedAdjAmount)}</span>
+                      )}
+                    </form>
+                  )}
                 </div>
               )}
 
