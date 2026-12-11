@@ -40,6 +40,7 @@ import {
   setAccountCashDone,
   setDeductionPaid,
   setDeductionCash,
+  setEventDeductions,
 } from '@/app/actions/period-expenses'
 import { smallConfetti, bigConfetti } from '@/lib/confetti'
 import { notifyError, notifyUndo } from '@/lib/toast'
@@ -383,6 +384,13 @@ export default function PeriodDetailClient({
       await setDeductionPaid(period.id, session.id, key, done)
     })
 
+  // Event budgets: one switch turns deductions on/off for every contribution
+  const isEvent = period.kind === 'event'
+  const [eventDeductionsOn, applyEventDeductionsOpt] = useOptimistic(
+    !!period.apply_deductions,
+    (_: boolean, on: boolean) => on
+  )
+
   // Which deductions are taken as cash (e.g. Giving) — flips instantly
   const [deductionCash, applyDeductionCashOpt] = useOptimistic(
     new Set(Object.entries(session.deduction_cash ?? {}).filter(([, v]) => v).map(([k]) => k)),
@@ -426,8 +434,9 @@ export default function PeriodDetailClient({
     overridesLocal,
     getDeductionBases(incomeItems)
   )
-  // Monthly budgets always show deductions; events only once some income takes them
-  const showDeductions = period.kind !== 'event' || deductions.total > 0
+  // Every budget shows deductions, events included (event income still starts
+  // with deductions skipped, so the card reads $0 until some income takes them)
+  const showDeductions = true
   // For event budgets, the top-level summary cards ignore inherited baseline
   // bills — they're cluttering noise from the budget's earlier monthly life.
   // The Expenses section's own table-level totals stay accurate to whatever
@@ -617,8 +626,19 @@ export default function PeriodDetailClient({
   }
 
   // ─── Income ──────────────────────────────────────────────────
-  // New income starts with the budget's default deductions: all on, or all off for events
-  const defaultSkip: DeductionKey[] = period.kind === 'event' ? [...DEDUCTION_KEYS] : []
+  // New income starts with the budget's default deductions: all on, or for events
+  // whatever the event's deductions switch says
+  const defaultSkip: DeductionKey[] = isEvent && !eventDeductionsOn ? [...DEDUCTION_KEYS] : []
+
+  const handleToggleEventDeductions = (on: boolean) =>
+    startTransition(async () => {
+      const skip_deductions: DeductionKey[] = on ? [] : [...DEDUCTION_KEYS]
+      applyEventDeductionsOpt(on)
+      for (const mi of optManual) applyManualOpt({ id: mi.id, skip_deductions })
+      for (const li of optLinked) applyLinkedOpt({ id: li.id, skip_deductions })
+      try { await setEventDeductions(period.id, on) }
+      catch { notifyError('Could not change deductions. Please try again.') }
+    })
 
   const handleLinkInvoice = (invoiceId: string) => {
     const invoice = linkableInvoices.find((inv) => inv.id === invoiceId)
@@ -1432,7 +1452,7 @@ export default function PeriodDetailClient({
               </button>
             </div>
             {/* ─── Account Transfers (overview — stays visible as it draws down) ── */}
-            {/* Shown for monthly budgets and for events with deductions opted in. */}
+            {/* Shown on every budget, monthly and event. */}
             {showDeductions && Object.keys(accountTransfers).length > 0 && (
               <div className="px-1 py-2.5 border-b border-text-muted/25 section-closed [&:has(+.section-closed)]:!mb-0">
                 {/* One line: each account's transfer, tick it off when it's done */}
@@ -1627,7 +1647,7 @@ export default function PeriodDetailClient({
             </div>
 
             {/* ─── Deductions Grid ───────────────────────────────── */}
-            {/* Shown for monthly budgets and for events with deductions opted in. */}
+            {/* Shown on every budget, monthly and event. */}
             {showDeductions && (
             <div className={`${isOpen('deductions') ? 'bg-bg-white rounded-lg shadow-card p-6' : 'px-1 py-2.5 border-b border-text-muted/25 section-closed [&:has(+.section-closed)]:!mb-0'}`}>
               <div className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-1 ${isOpen('deductions') ? 'mb-4' : ''}`}>
@@ -1637,6 +1657,26 @@ export default function PeriodDetailClient({
                     Deductions
                   </button>
                 </h2>
+                {isEvent && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={eventDeductionsOn}
+                    onClick={() => handleToggleEventDeductions(!eventDeductionsOn)}
+                    disabled={isLocked}
+                    className="inline-flex items-center gap-2.5 rounded-full bg-bg-white shadow-card pl-1.5 pr-3.5 py-1.5 text-caption font-semibold text-text-heading hover:opacity-90 transition-opacity disabled:opacity-50"
+                  >
+                    <span className={`relative inline-block h-5 w-9 rounded-full transition-colors ${eventDeductionsOn ? 'bg-primary-teal' : 'bg-text-muted/30'}`}>
+                      <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${eventDeductionsOn ? 'left-[18px]' : 'left-0.5'}`} />
+                    </span>
+                    {eventDeductionsOn ? 'Deductions on' : 'Turn on deductions'}
+                  </button>
+                )}
+                {isEvent && !eventDeductionsOn && (
+                  <p className="order-last basis-full text-caption text-text-muted">
+                    Off for this event, so contributions go straight to the budget. Turn on to set aside tithe, savings, tax, profit and giving from every contribution.
+                  </p>
+                )}
                 {!isOpen('deductions') && (
                   <span className="text-caption text-text-muted">
                     {formatCurrency(totalDeductions)} deducted · {formatCurrency(deductions.incomeAfterDeductions)} to budget

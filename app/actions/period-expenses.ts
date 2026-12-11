@@ -1392,10 +1392,42 @@ async function newestSessionId(teamId: string, periodId: string): Promise<string
   return data?.id ?? null
 }
 
-/** Event budgets default new income to skip deductions; monthly budgets take them all. */
+/**
+ * Event budgets default new income to skip deductions unless the event has
+ * deductions turned on; monthly budgets take them all.
+ */
 async function defaultSkipDeductions(teamId: string, periodId: string): Promise<string[]> {
-  const [data] = await db.select({ kind: periods.kind }).from(periods).where(and(eq(periods.id, periodId), eq(periods.team_id, teamId)))
-  return data?.kind === 'event' ? [...DEDUCTION_KEYS] : []
+  const [data] = await db
+    .select({ kind: periods.kind, apply: periods.apply_deductions })
+    .from(periods)
+    .where(and(eq(periods.id, periodId), eq(periods.team_id, teamId)))
+  return data?.kind === 'event' && !data.apply ? [...DEDUCTION_KEYS] : []
+}
+
+/**
+ * The event budget's one switch for deductions. On: every contribution takes
+ * every deduction, and new ones do too. Off: none do. Single items can still be
+ * fine-tuned afterwards from the Income list.
+ */
+export async function setEventDeductions(periodId: string, on: boolean) {
+  const teamId = await getWritableTeamId()
+  const [period] = await db
+    .select({ id: periods.id }).from(periods)
+    .where(and(eq(periods.id, periodId), eq(periods.team_id, teamId)))
+  if (!period) throw new Error('Budget not found')
+
+  const skip = on ? [] : [...DEDUCTION_KEYS]
+  await db.update(periods)
+    .set({ apply_deductions: on, updated_at: new Date().toISOString() })
+    .where(eq(periods.id, periodId))
+  await db.update(pmi).set({ skip_deductions: skip })
+    .where(and(eq(pmi.period_id, periodId), eq(pmi.team_id, teamId)))
+  await db.update(pli).set({ skip_deductions: skip })
+    .where(eq(pli.period_id, periodId))
+
+  revalidatePath(`/periods/${periodId}`)
+  revalidatePath('/periods')
+  revalidatePath('/')
 }
 
 type IncomeSource = 'manual' | 'invoice'

@@ -100,7 +100,7 @@ export default function MonthOverview({
     }),
     { income: 0, setAside: 0, committed: 0, left: 0, tithe: 0, savings: 0, taxes: 0, profit: 0, funMoney: 0 }
   )
-  const showDeductions = period.kind !== 'event' || totals.setAside > 0
+  const showDeductions = true
 
   // ─── Every bill's status ──────────────────────────────────
   const bills = rollup.map((e) => {
