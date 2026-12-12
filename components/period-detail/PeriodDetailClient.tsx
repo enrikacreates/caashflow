@@ -2,7 +2,7 @@
 
 import { useState, useTransition, useCallback, useRef, useEffect, useOptimistic } from 'react'
 import { useRouter } from 'next/navigation'
-import { ChevronsDownUp, ChevronsUpDown, Pencil, Camera, Eye, EyeOff, Search, X, ChevronDown, Plus } from 'lucide-react'
+import { ChevronsDownUp, ChevronsUpDown, Pencil, Camera, Search, X, ChevronDown, Plus } from 'lucide-react'
 import {
   updateExpenseField,
   setPayNowMany,
@@ -227,11 +227,6 @@ export default function PeriodDetailClient({
   // Event focus mode: hide the inherited baseline Expenses table by default. Click
   // the eye to reveal it (useful when an event was converted from a monthly budget
   // and you still want occasional access to the baseline bills).
-  // Events hide inherited monthly bills, unless one is in use: added with
-  // "Add a monthly bill", checked Pay, funded or paid. Then they open on load.
-  const [showBaselineExpenses, setShowBaselineExpenses] = useState(
-    period.kind !== 'event' || expenses.some(isEventBillInUse)
-  )
   const [addBill, setAddBill] = useState<{ focus: string | null } | null>(null)
   const isOpen = (k: string) => !collapsed[k]
   const toggleSection = (k: string) => setCollapsed((c) => ({ ...c, [k]: !c[k] }))
@@ -504,9 +499,7 @@ export default function PeriodDetailClient({
   const paymentSummary = calculatePeriodPaymentSummary(rollupExpenses)
   // Section-level summary stays accurate to all rows in the Expenses table (baseline + one-time),
   // even when the top-level rollup ignores baseline for events.
-  const sectionPaymentSummary = period.kind === 'event'
-    ? calculatePeriodPaymentSummary(optExpenses)
-    : paymentSummary
+  const sectionPaymentSummary = paymentSummary
   // Total deducted off the gross (for the collapsed Deductions hint)
   const totalDeductions = sessionIncome - deductions.incomeAfterDeductions
   // Completing the month (Month tab) locks every session
@@ -564,7 +557,11 @@ export default function PeriodDetailClient({
   })
 
   // Baseline (from settings) vs one-time (ad-hoc, this period only)
-  const baselineExpenses = sortedExpenses.filter((e) => e.base_item_id !== null)
+  // Events list only the monthly bills you added (or are using); the rest of
+  // the monthly list never clutters a birthday party.
+  const baselineExpenses = sortedExpenses.filter((e) =>
+    e.base_item_id !== null && (period.kind !== 'event' || isEventBillInUse(e))
+  )
   const oneTimeExpenses = sortedExpenses.filter((e) => e.base_item_id === null)
   const baselinePayNow = calculatePayNowTotal(baselineExpenses)
   const oneTimePayNow = calculatePayNowTotal(oneTimeExpenses)
@@ -591,8 +588,8 @@ export default function PeriodDetailClient({
   // Expenses rollup funnel: Paid = funded/set aside, Cleared = actually left the account.
   const isClosed = (e: PeriodExpense) =>
     e.is_split ? (e.payments ?? []).length > 0 && (e.payments ?? []).every((p) => p.cleared) : e.is_complete
-  const fundedTotal = optExpenses.reduce((s, e) => s + (isFullyPaid(e) ? owedOf(e) : 0), 0)
-  const clearedTotal = optExpenses.reduce((s, e) => s + (isClosed(e) ? getSpentSoFar(e) : 0), 0)
+  const fundedTotal = rollupExpenses.reduce((s, e) => s + (isFullyPaid(e) ? owedOf(e) : 0), 0)
+  const clearedTotal = rollupExpenses.reduce((s, e) => s + (isClosed(e) ? getSpentSoFar(e) : 0), 0)
 
   const SortIcon = ({ col }: { col: SortKey }) => (
     <span className="ml-1 text-[10px] opacity-50">
@@ -2016,18 +2013,18 @@ export default function PeriodDetailClient({
       </div>
 
       {/* ─── Expenses Table ────────────────────────────────── */}
-      {/* In event focus mode the baseline expenses table is hidden by default —
-          click the eye to surface inherited monthly bills if/when you need them. */}
-      {period.kind === 'event' && !showBaselineExpenses ? (
-        <button
-          type="button"
-          onClick={() => setShowBaselineExpenses(true)}
-          className="w-full py-1.5 text-[11px] text-text-muted/60 hover:text-primary transition-colors flex items-center justify-center gap-1.5"
-          title="Show baseline expenses (inherited monthly bills)"
-        >
-          <Eye size={12} />
-          Show baseline expenses ({baselineExpenses.length})
-        </button>
+      {/* Events show no monthly bills until you add one; then only the ones you added. */}
+      {period.kind === 'event' && baselineExpenses.length === 0 ? (
+        !isLocked ? (
+          <button
+            type="button"
+            onClick={() => setAddBill({ focus: null })}
+            className="mx-auto flex items-center justify-center gap-1.5 py-1.5 text-[12px] text-text-muted hover:text-primary transition-colors"
+          >
+            <Plus size={13} aria-hidden="true" />
+            Pay a monthly bill from this event
+          </button>
+        ) : null
       ) : (
       <div className={`${isOpen('expenses') ? 'bg-bg-white rounded-lg shadow-card p-6' : 'px-1 py-2.5 border-b border-text-muted/25 section-closed [&:has(+.section-closed)]:!mb-0'}`}>
         <div className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-2 ${isOpen('expenses') ? 'mb-4' : ''}`}>
@@ -2055,16 +2052,6 @@ export default function PeriodDetailClient({
                 <Search size={16} aria-hidden="true" />
               </button>
             )}
-            {period.kind === 'event' && (
-              <button
-                type="button"
-                onClick={() => setShowBaselineExpenses(false)}
-                className="text-text-muted hover:text-primary transition-colors"
-                title="Hide baseline expenses"
-              >
-                <EyeOff size={14} />
-              </button>
-            )}
           </h2>
           {period.kind === 'event' && !isLocked && isOpen('expenses') && (
             <button
@@ -2083,7 +2070,7 @@ export default function PeriodDetailClient({
             <span className="text-text-muted">·</span>
             <span className="text-text-muted">Cleared <span className="font-bold text-primary-teal">{formatCurrency(clearedTotal)}</span></span>
             <span className="text-text-muted">·</span>
-            <span className="text-text-muted">Total <span className="font-bold text-text-heading">{formatCurrency(optExpenses.reduce((s, e) => s + expenseOwed(e), 0))}</span></span>
+            <span className="text-text-muted">Total <span className="font-bold text-text-heading">{formatCurrency(totalExpenses)}</span></span>
             {isOpen('expenses') && !isLocked && (
               <div ref={actionsRef} className="relative">
                 <button
@@ -2473,7 +2460,7 @@ export default function PeriodDetailClient({
         <AddMonthlyBillPicker
           periodId={period.id}
           focusBaseItemId={addBill.focus}
-          onClose={() => { setAddBill(null); setShowBaselineExpenses(true) }}
+          onClose={() => setAddBill(null)}
         />
       )}
 

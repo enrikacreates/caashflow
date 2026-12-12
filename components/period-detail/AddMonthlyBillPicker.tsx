@@ -120,7 +120,8 @@ export default function AddMonthlyBillPicker({
           ) : (
             shown.map((item) => {
               const isOpen = openId === item.id
-              const added = !!item.line_id
+              // An inherited bill you haven't touched isn't "added" yet
+              const added = !!item.line_id && (!!item.covers_expense_id || item.cover_skip)
               const months = item.months.slice(0, MONTHS_SHOWN)
               return (
                 <div key={item.id} className={`rounded-lg ${added ? 'bg-primary-teal/10' : 'bg-bg-white shadow-card'}`}>
