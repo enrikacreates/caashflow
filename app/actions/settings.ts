@@ -45,6 +45,9 @@ export async function updateSettings(formData: FormData) {
     monthly_income_goal: incomeGoalRaw ? parseFloat(incomeGoalRaw) || null : null,
     deduction_top: DEDUCTION_KEYS.filter((k) => formData.get(`${k}_top`) === '1'),
     business_mode: formData.get('business_mode') === 'profit_first' ? 'profit_first' : 'lean',
+    sweep_to: (['ask', ...DEDUCTION_KEYS] as string[]).includes(formData.get('sweep_to') as string)
+      ? (formData.get('sweep_to') as string)
+      : 'savings',
     updated_at: new Date().toISOString(),
   }
 

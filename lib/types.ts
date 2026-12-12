@@ -38,6 +38,8 @@ export interface Settings {
   deduction_top: DeductionKey[] | null
   /** lean: COGS + Overhead come out before net deductions. profit_first: only COGS */
   business_mode?: BusinessMode
+  /** Where the broom sweeps "$X left": a deduction, or ask each time */
+  sweep_to?: SweepTo
   // Account each deduction is set aside into — feeds the Account Transfers breakdown
   tithe_account: string | null
   savings_account: string | null
@@ -430,6 +432,12 @@ export interface DeductionOverrides {
   tax_gross?: number
   profit_gross?: number
   fun_money_gross?: number
+  // Leftover swept in with the broom, on top of the % or $ (this session only)
+  tithe_extra?: number
+  savings_extra?: number
+  tax_extra?: number
+  profit_extra?: number
+  fun_money_extra?: number
 }
 
 export interface UserProfile {
@@ -448,6 +456,8 @@ export type PeriodKind = 'monthly' | 'event'
 export type CostType = 'cogs' | 'overhead'
 
 export type BusinessMode = 'lean' | 'profit_first'
+
+export type SweepTo = 'ask' | DeductionKey
 export type InvoiceStatus = 'projected' | 'sent' | 'received'
 export type RequestStatus = 'requested' | 'approved' | 'purchased' | 'obtained'
 

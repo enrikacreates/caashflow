@@ -25,6 +25,7 @@ export const settings = pgTable("settings", {
 	fun_money_account: text(),
 	deduction_top: text().array().default([]),
 	business_mode: text().default('lean').notNull(),
+	sweep_to: text().default('savings').notNull(),
 	income_month_answers: jsonb().default({}).notNull(),
 	house_rules_seeded: boolean().default(false).notNull(),
 }, (table) => [

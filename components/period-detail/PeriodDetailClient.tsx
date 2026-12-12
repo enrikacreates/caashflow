@@ -2,7 +2,7 @@
 
 import { useState, useTransition, useCallback, useRef, useEffect, useOptimistic } from 'react'
 import { useRouter } from 'next/navigation'
-import { ChevronsDownUp, ChevronsUpDown, Pencil, Camera, Search, X, ChevronDown, Plus } from 'lucide-react'
+import { ChevronsDownUp, ChevronsUpDown, Pencil, Camera, Search, X, ChevronDown, Plus, BrushCleaning } from 'lucide-react'
 import {
   updateExpenseField,
   setPayNowMany,
@@ -812,6 +812,28 @@ export default function PeriodDetailClient({
     startTransition(() => updateDeductionOverrides(period.id, session.id, updates))
   }
 
+  // ─── Broom: sweep "$X left" into a deduction ─────────────────
+  const [sweepMenu, setSweepMenu] = useState(false)
+  const sweepLabels: Record<DeductionKey, string> = { tithe: 'Tithe', savings: 'Savings', tax: 'Tax', profit: 'Profit', fun_money: 'Giving' }
+  const setDeductionExtra = (key: DeductionKey, value: number | null) => {
+    const extraKey = `${key}_extra`
+    const v = value && value > 0 ? Math.round(value * 100) / 100 : null
+    setOverridesLocal((prev) => {
+      const merged: Record<string, number | null> = { ...prev, [extraKey]: v }
+      if (v === null) delete merged[extraKey]
+      return merged as DeductionOverrides
+    })
+    startTransition(() => updateDeductionOverrides(period.id, session.id, { [extraKey]: v }))
+  }
+  const handleSweep = (key: DeductionKey) => {
+    setSweepMenu(false)
+    const amt = Math.floor(amountLeft * 100) / 100
+    if (amt <= 0) return
+    const before = Number(overridesLocal[`${key}_extra` as keyof DeductionOverrides]) || 0
+    setDeductionExtra(key, before + amt)
+    notifyUndo(`Swept ${formatCurrency(amt)} to ${sweepLabels[key]}.`, () => setDeductionExtra(key, before))
+  }
+
   // ─── Adjustments ─────────────────────────────────────────────
   // flat = the entered amount is the adjustment; target = entered amount is the desired
   // "left to budget", and we back-solve the adjustment off the current available figure
@@ -1430,6 +1452,55 @@ export default function PeriodDetailClient({
           )}
           <span className="ml-auto inline-flex items-center gap-3">
             <span className={`text-label font-bold ${amountLeft >= 0 ? 'text-success' : 'text-warning'}`}>{formatCurrency(amountLeft)} left</span>
+            {!isLocked && amountLeft >= 0.01 && sessionIncome > 0 && (() => {
+              const sweepTo = settings.sweep_to ?? 'savings'
+              const accountOf = (k: DeductionKey) => (settings as unknown as Record<string, string | null>)[`${k}_account`]
+              return (
+                <span className="relative inline-flex items-center rounded-full bg-bg-white shadow-card">
+                  <button
+                    type="button"
+                    onClick={() => (sweepTo === 'ask' ? setSweepMenu((o) => !o) : handleSweep(sweepTo))}
+                    aria-label={sweepTo === 'ask' ? `Sweep ${formatCurrency(amountLeft)} left into a deduction` : `Sweep ${formatCurrency(amountLeft)} to ${sweepLabels[sweepTo]}`}
+                    title={sweepTo === 'ask' ? 'Sweep what is left into a deduction' : `Sweep what is left to ${sweepLabels[sweepTo]}`}
+                    className={`inline-flex items-center gap-1 py-1 text-caption font-bold text-success hover:text-primary-teal transition-colors ${sweepTo === 'ask' ? 'px-3' : 'pl-3 pr-1.5'}`}
+                  >
+                    <BrushCleaning size={15} aria-hidden="true" />
+                    {sweepTo !== 'ask' && <span className="hidden sm:inline">{sweepLabels[sweepTo]}</span>}
+                  </button>
+                  {sweepTo !== 'ask' && (
+                    <button
+                      type="button"
+                      onClick={() => setSweepMenu((o) => !o)}
+                      aria-label="Sweep somewhere else"
+                      aria-expanded={sweepMenu}
+                      className="pr-2.5 pl-0.5 py-1 text-text-muted hover:text-text-heading transition-colors"
+                    >
+                      <ChevronDown size={13} aria-hidden="true" />
+                    </button>
+                  )}
+                  {sweepMenu && (
+                    <>
+                      <button type="button" aria-label="Close" className="fixed inset-0 z-40 cursor-default bg-text-heading/20 sm:bg-transparent" onClick={() => setSweepMenu(false)} />
+                      <div role="menu" className="fixed inset-x-3 bottom-3 z-50 rounded-lg bg-bg-white shadow-card p-2 sm:absolute sm:inset-x-auto sm:bottom-auto sm:right-0 sm:top-full sm:mt-2 sm:w-64">
+                        <div className="px-3 pt-1 pb-2 text-[12px] text-text-muted">Sweep {formatCurrency(amountLeft)} to</div>
+                        {DEDUCTION_KEYS.map((k) => (
+                          <button
+                            key={k}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => handleSweep(k)}
+                            className={`w-full flex items-center justify-between gap-3 rounded-md px-3 py-2.5 text-left text-caption hover:bg-surface-beige/60 transition-colors ${k === sweepTo ? 'bg-primary-teal/10' : ''}`}
+                          >
+                            <span className="font-semibold text-text-heading">{sweepLabels[k]}</span>
+                            {accountOf(k) && <span className="text-[12px] text-text-muted truncate">{accountOf(k)}</span>}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </span>
+              )
+            })()}
             {canFill ? (
                         <button
                           type="button"
@@ -1756,7 +1827,7 @@ export default function PeriodDetailClient({
                     overridesLocal?.[amtKey as keyof DeductionOverrides] !== undefined
                   const dkey = pctKey.replace('_percentage', '')
                   const paid = deductionPaid.has(dkey)
-                  const dollars = detail.mode === '$' ? detail.value : detail.amount
+                  const dollars = detail.mode === '$' ? detail.value : detail.amount - (detail.extra ?? 0)
                   return (
                     <div key={pctKey} className="text-center">
                       <div className="text-caption font-bold text-text-muted uppercase mb-1">{label}</div>
@@ -1848,6 +1919,23 @@ export default function PeriodDetailClient({
                         <div className={`text-caption font-bold ${paid ? 'text-success' : 'text-text-heading'}`}>{formatCurrency(detail.amount)}</div>
                       ) : (
                         <div className="text-[10px] text-text-muted">= {detail.percentage.toFixed(1)}%</div>
+                      )}
+                      {(detail.extra ?? 0) > 0 && (
+                        <div className="flex items-center justify-center gap-1 text-[11px] text-success font-semibold">
+                          <BrushCleaning size={11} aria-hidden="true" />
+                          +{formatCurrency(detail.extra ?? 0)} swept
+                          {!isLocked && (
+                            <button
+                              type="button"
+                              onClick={() => setDeductionExtra(dkey as DeductionKey, null)}
+                              aria-label={`Remove the swept ${formatCurrency(detail.extra ?? 0)}`}
+                              title="Remove the swept amount"
+                              className="text-text-muted hover:text-warning transition-colors"
+                            >
+                              <X size={11} aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
                       )}
                       {/* Round up — the slot is always reserved so the cards stay lined up */}
                       <div className="h-6 flex items-center justify-center">

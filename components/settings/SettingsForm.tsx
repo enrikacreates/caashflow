@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from 'react'
 import { updateSettings } from '@/app/actions/settings'
-import type { Settings, Account, DeductionKey, BusinessMode } from '@/lib/types'
+import type { Settings, Account, DeductionKey, BusinessMode, SweepTo } from '@/lib/types'
 import { isGrossBasis } from '@/lib/calculations'
 
 export default function SettingsForm({ settings, accounts }: { settings: Settings; accounts: Account[] }) {
@@ -13,6 +13,7 @@ export default function SettingsForm({ settings, accounts }: { settings: Setting
     new Set((['tithe', 'savings', 'tax', 'profit', 'fun_money'] as const).filter((k) => isGrossBasis(k, null, settings)))
   )
   const [mode, setMode] = useState<BusinessMode>(settings.business_mode ?? 'lean')
+  const [sweepTo, setSweepTo] = useState<SweepTo>(settings.sweep_to ?? 'savings')
   const setBasis = (k: DeductionKey, isTop: boolean) =>
     setTop((prev) => {
       const next = new Set(prev)
@@ -85,6 +86,37 @@ export default function SettingsForm({ settings, accounts }: { settings: Setting
                 ? 'COGS and Overhead come out before taxes, so you set aside what you actually owe and the rest stays with the work.'
                 : 'Only COGS comes out before taxes. Overhead is paid from what\'s left, so you over-save for taxes and profit.'}
               {' '}Changes open budgets; completed ones keep their math.
+            </p>
+          </div>
+          {/* Broom default */}
+          <div>
+            <span className="block text-caption font-semibold text-text-heading mb-1.5">Broom sweeps what&apos;s left to</span>
+            <input type="hidden" name="sweep_to" value={sweepTo} />
+            <div role="radiogroup" aria-label="Broom sweeps what's left to" className="flex flex-wrap gap-1.5">
+              {([
+                { value: 'savings', label: 'Savings' },
+                { value: 'fun_money', label: 'Giving' },
+                { value: 'profit', label: 'Profit' },
+                { value: 'tithe', label: 'Tithe' },
+                { value: 'tax', label: 'Tax' },
+                { value: 'ask', label: 'Ask each time' },
+              ] as const).map((o) => (
+                <button
+                  key={o.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={sweepTo === o.value}
+                  onClick={() => setSweepTo(o.value)}
+                  className={`rounded-full px-3.5 py-1.5 text-caption font-semibold transition-colors ${
+                    sweepTo === o.value ? 'bg-primary-teal/15 text-primary-teal' : 'bg-bg-white shadow-card text-text-muted hover:text-text-heading'
+                  }`}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-[12px] text-text-muted mt-1.5 max-w-md">
+              On a budget, the broom by &quot;left&quot; adds the leftover to this deduction in one tap. Its arrow picks a different one.
             </p>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">

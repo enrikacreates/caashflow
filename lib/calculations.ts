@@ -19,6 +19,8 @@ export interface EffectiveDeduction {
   mode: DeductionMode
   value: number // the raw input value (percentage or dollar amount)
   percentage: number // always the effective percentage for display
+  /** Leftover swept in with the broom, already included in amount */
+  extra?: number
 }
 
 /**
@@ -132,6 +134,11 @@ export function calculateDeductions(
   const ratio = income > 0 ? Math.max(0, net) / income : 0
   const all = {} as Record<DeductionKey, EffectiveDeduction>
   for (const key of DEDUCTION_KEYS) all[key] = gross[key] ?? resolve(key, grossBase(key) * ratio)
+  // Broom: leftover swept into a deduction rides on top of its % or $
+  for (const key of DEDUCTION_KEYS) {
+    const extra = Number(overrides?.[`${key}_extra` as keyof DeductionOverrides]) || 0
+    if (extra > 0 && income > 0) all[key] = { ...all[key], amount: all[key].amount + extra, extra }
+  }
 
   const titheD = all.tithe
   const savingsD = all.savings
