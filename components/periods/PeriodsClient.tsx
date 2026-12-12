@@ -15,12 +15,24 @@ function displayName(name: string) {
   return name.replace(/ - Period$/i, '')
 }
 
-export default function PeriodsClient({ periods }: { periods: BudgetPeriod[] }) {
+type Tab = 'monthly' | 'event'
+
+export default function PeriodsClient({ periods, initialTab = 'monthly' }: { periods: BudgetPeriod[]; initialTab?: Tab }) {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
   const [modalOpen, setModalOpen] = useState(false)
   const [editPeriod, setEditPeriod] = useState<BudgetPeriod | null>(null)
   const [view, setView] = useState<'card' | 'list'>('card')
+  const [tab, setTabState] = useState<Tab>(initialTab)
+
+  // Keep the choice in the URL (?show=events) so Back from a budget lands on the same tab.
+  const setTab = (next: Tab) => {
+    setTabState(next)
+    const url = new URL(window.location.href)
+    if (next === 'event') url.searchParams.set('show', 'events')
+    else url.searchParams.delete('show')
+    window.history.replaceState(null, '', url)
+  }
 
   // Optimistic mirror — deletes drop instantly, status flips instantly.
   const [optPeriods, applyPeriodsOpt] = useOptimistic(
@@ -87,8 +99,31 @@ export default function PeriodsClient({ periods }: { periods: BudgetPeriod[] }) 
       <span className="shrink-0 text-[10px] font-bold uppercase tracking-wide bg-primary-teal/10 text-primary-teal px-2 py-0.5 rounded-full">Active</span>
     )
 
+  const monthlyCount = optPeriods.filter((p) => (p.kind ?? 'monthly') !== 'event').length
+  const eventCount = optPeriods.filter((p) => p.kind === 'event').length
+
+  const tabBtn = (t: Tab, short: string, label: string, count: number) => (
+    <button
+      role="tab"
+      aria-selected={tab === t}
+      onClick={() => setTab(t)}
+      className={`flex-1 sm:flex-none flex items-center justify-center gap-2 rounded-full px-5 py-2.5 text-caption font-semibold transition-colors ${
+        tab === t ? 'bg-primary-teal/15 text-primary-teal' : 'text-text-muted hover:text-text-heading'
+      }`}
+    >
+      <span className="whitespace-nowrap sm:hidden">{short}</span>
+      <span className="whitespace-nowrap hidden sm:inline">{label}</span>
+      <span className={`text-[11px] font-bold rounded-full px-1.5 min-w-[20px] ${tab === t ? 'bg-white/70' : 'bg-surface-beige'}`}>{count}</span>
+    </button>
+  )
+
   return (
     <>
+      <div role="tablist" aria-label="Budget type" className="flex w-full sm:w-auto sm:inline-flex gap-1 bg-bg-white rounded-full shadow-card p-1 mb-4">
+        {tabBtn('monthly', 'Monthly', 'Monthly budgets', monthlyCount)}
+        {tabBtn('event', 'Events ✨', 'Event budgets ✨', eventCount)}
+      </div>
+
       <div className="flex items-center justify-between gap-3 mb-6">
         <button
           onClick={() => setModalOpen(true)}
@@ -116,17 +151,9 @@ export default function PeriodsClient({ periods }: { periods: BudgetPeriod[] }) 
         </div>
       ) : (
         (() => {
-          // Split into Monthly + Event sections. Events render together below the monthlies.
+          // The toggle above picks which kind shows: Monthly or Event budgets.
           const monthlies = [...optPeriods].filter((p) => (p.kind ?? 'monthly') !== 'event').reverse()
           const events = [...optPeriods].filter((p) => p.kind === 'event').reverse()
-
-          const SectionHeading = ({ label, hint, count }: { label: string; hint: string; count: number }) =>
-            count === 0 ? null : (
-              <div className="flex items-baseline gap-3 mb-3">
-                <h2 className="text-h3 font-bold text-text-heading">{label}</h2>
-                <span className="text-caption text-text-muted">{hint}</span>
-              </div>
-            )
 
           const renderCard = (period: BudgetPeriod) => (
             <div
@@ -181,11 +208,9 @@ export default function PeriodsClient({ periods }: { periods: BudgetPeriod[] }) 
             </div>
           )
 
-          const renderGroup = (label: string, hint: string, list: BudgetPeriod[]) => {
-            if (list.length === 0) return null
+          const renderGroup = (list: BudgetPeriod[]) => {
             return (
               <section className="space-y-3">
-                <SectionHeading label={label} hint={hint} count={list.length} />
                 {view === 'card' ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                     {list.map(renderCard)}
@@ -199,16 +224,24 @@ export default function PeriodsClient({ periods }: { periods: BudgetPeriod[] }) 
             )
           }
 
-          return (
-            <div className="space-y-8">
-              {renderGroup('Monthly', 'Pay-period budgets', monthlies)}
-              {renderGroup('Events ✨', 'Parties, trips, situational budgets', events)}
-            </div>
-          )
+          const list = tab === 'event' ? events : monthlies
+          if (list.length === 0) {
+            return (
+              <div className="bg-bg-white rounded-lg shadow-card p-12 text-center">
+                <p className="font-bold text-text-heading text-h3 mb-1">
+                  {tab === 'event' ? 'No event budgets yet' : 'No monthly budgets yet'}
+                </p>
+                <p className="text-caption text-text-muted">
+                  {tab === 'event' ? 'Parties, trips, situational budgets live here' : 'Pay-period budgets live here'}
+                </p>
+              </div>
+            )
+          }
+          return renderGroup(list)
         })()
       )}
 
-      {modalOpen && <CreatePeriodModal onClose={() => setModalOpen(false)} />}
+      {modalOpen && <CreatePeriodModal initialKind={tab} onClose={() => setModalOpen(false)} />}
       {editPeriod && <EditPeriodModal period={editPeriod} onClose={() => setEditPeriod(null)} />}
     </>
   )

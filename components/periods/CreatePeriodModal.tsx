@@ -5,7 +5,7 @@ import { createBudgetPeriod } from '@/app/actions/periods'
 
 type Kind = 'monthly' | 'event'
 
-export default function CreatePeriodModal({ onClose }: { onClose: () => void }) {
+export default function CreatePeriodModal({ onClose, initialKind = 'monthly' }: { onClose: () => void; initialKind?: 'monthly' | 'event' }) {
   const [isPending, startTransition] = useTransition()
   const inputClass = 'w-full bg-bg-white rounded-lg px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary-teal/40 transition-all shadow-card'
 
@@ -16,8 +16,8 @@ export default function CreatePeriodModal({ onClose }: { onClose: () => void }) 
   const defaultMonthValue = `${nextMonth.getFullYear()}-${String(nextMonth.getMonth() + 1).padStart(2, '0')}`
   const defaultMonthlyName = `${monthNames[nextMonth.getMonth()]} ${nextMonth.getFullYear()}`
 
-  const [kind, setKind] = useState<Kind>('monthly')
-  const [periodName, setPeriodName] = useState(defaultMonthlyName)
+  const [kind, setKind] = useState<Kind>(initialKind)
+  const [periodName, setPeriodName] = useState(initialKind === 'event' ? '' : defaultMonthlyName)
 
   // When the month picker changes, update the name suggestion
   const handleMonthChange = (e: React.ChangeEvent<HTMLInputElement>) => {
