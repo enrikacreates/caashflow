@@ -98,7 +98,8 @@ export function isGrossBasis(key: DeductionKey, overrides?: DeductionOverrides |
  *      comes out of gross first. What's left is "after fees".
  *   2. Off the top: top-basis deductions (tax by default) are taken from after fees.
  *      What's left is net.
- *   3. COGS bills funded from this session come out next (`cogs`).
+ *   3. Business costs funded from this session come out next: COGS always,
+ *      Overhead in Lean mode (`cogs`, `overhead`).
  *   4. Net-basis deductions (everything by default, tax included) are taken
  *      from what's left. COGS isn't a deduction: it stays a bill paid from To Budget.
  * Each income item's base (skip_deductions) is scaled down by the same ratio.
@@ -109,7 +110,8 @@ export function calculateDeductions(
   overrides?: DeductionOverrides | null,
   bases?: Partial<Record<DeductionKey, number>>,
   offTopAdjustment = 0,
-  cogs = 0
+  cogs = 0,
+  overhead = 0
 ) {
   const grossBase = (key: DeductionKey) => bases?.[key] ?? income
   const resolve = (key: DeductionKey, base: number) =>
@@ -121,10 +123,12 @@ export function calculateDeductions(
   for (const key of DEDUCTION_KEYS) if (isGrossBasis(key, overrides, settings)) gross[key] = resolve(key, grossBase(key) * feeRatio)
   const offTopDeductions = Object.values(gross).reduce((s, d) => s + (d?.amount ?? 0), 0)
 
-  // COGS (a client project's direct costs) comes out after gross deductions and
-  // before net ones, so it lowers whatever is set to net (tax by default).
+  // Business costs come out after gross deductions and before net ones, so they
+  // lower whatever is set to net (tax by default). COGS always; Overhead in Lean
+  // mode only (callers pass 0 in Profit First).
   const cogsOut = Math.max(0, cogs)
-  const net = afterFees - offTopDeductions - cogsOut
+  const overheadOut = Math.max(0, overhead)
+  const net = afterFees - offTopDeductions - cogsOut - overheadOut
   const ratio = income > 0 ? Math.max(0, net) / income : 0
   const all = {} as Record<DeductionKey, EffectiveDeduction>
   for (const key of DEDUCTION_KEYS) all[key] = gross[key] ?? resolve(key, grossBase(key) * ratio)
@@ -157,6 +161,8 @@ export function calculateDeductions(
     offTopDeductions,
     /** COGS taken out before net deductions (still paid from To Budget as a bill) */
     cogs: cogsOut,
+    /** Overhead taken out before net deductions (Lean mode) */
+    overhead: overheadOut,
     incomeAfterDeductions: income + offTopAdjustment - total,
     percentages: {
       titheP: titheD.percentage,
@@ -355,18 +361,29 @@ export function getNext6Months(): string[] {
 }
 
 /**
- * COGS funded from a session: whole lines funded from it, plus split installments
- * funded from it. Paid-outside lines don't count (no session money involved).
+ * Business costs funded from a session: whole lines funded from it, plus split
+ * installments funded from it. Paid-outside lines don't count (no session money).
+ * Overhead only counts in Lean mode; Profit First pays it from what's left.
  */
-export function cogsForSession(expenses: PeriodExpense[], sessionId: string): number {
-  let total = 0
+export function businessCostsForSession(
+  expenses: PeriodExpense[],
+  sessionId: string,
+  settings: Pick<Settings, 'business_mode'>
+): { cogs: number; overhead: number } {
+  const totals = { cogs: 0, overhead: 0 }
   for (const e of expenses) {
-    if (e.cost_type !== 'cogs' || e.paid_outside) continue
+    if (!e.cost_type || e.paid_outside) continue
+    let amt = 0
     if (e.is_split) {
-      for (const p of e.payments ?? []) if (p.session_id === sessionId) total += Number(p.amount) || 0
+      for (const p of e.payments ?? []) if (p.session_id === sessionId) amt += Number(p.amount) || 0
     } else if (e.session_id === sessionId) {
-      total += getOwedAmount(e)
+      amt = getOwedAmount(e)
     }
+    totals[e.cost_type] += amt
   }
-  return Math.round(total * 100) / 100
+  const round = (n: number) => Math.round(n * 100) / 100
+  return {
+    cogs: round(totals.cogs),
+    overhead: (settings.business_mode ?? 'lean') === 'lean' ? round(totals.overhead) : 0,
+  }
 }

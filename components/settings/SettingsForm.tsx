@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from 'react'
 import { updateSettings } from '@/app/actions/settings'
-import type { Settings, Account, DeductionKey } from '@/lib/types'
+import type { Settings, Account, DeductionKey, BusinessMode } from '@/lib/types'
 import { isGrossBasis } from '@/lib/calculations'
 
 export default function SettingsForm({ settings, accounts }: { settings: Settings; accounts: Account[] }) {
@@ -12,6 +12,7 @@ export default function SettingsForm({ settings, accounts }: { settings: Setting
   const [top, setTop] = useState<Set<DeductionKey>>(
     new Set((['tithe', 'savings', 'tax', 'profit', 'fun_money'] as const).filter((k) => isGrossBasis(k, null, settings)))
   )
+  const [mode, setMode] = useState<BusinessMode>(settings.business_mode ?? 'lean')
   const setBasis = (k: DeductionKey, isTop: boolean) =>
     setTop((prev) => {
       const next = new Set(prev)
@@ -47,13 +48,45 @@ export default function SettingsForm({ settings, accounts }: { settings: Setting
           <ol className="flex flex-wrap items-center gap-x-2 gap-y-1 text-text-muted">
             <li><span className="font-bold text-text-heading">1. Fees</span> (adjustments checked Gross, like Stripe)</li>
             <li aria-hidden>→</li>
-            <li><span className="font-bold text-text-heading">2. Top</span> (like taxes, from what&apos;s left after fees)</li>
+            <li><span className="font-bold text-text-heading">2. Top</span> (from what&apos;s left after fees)</li>
             <li aria-hidden>→</li>
-            <li><span className="font-bold text-text-heading">3. Net</span> (everything else, from what&apos;s left)</li>
+            <li><span className="font-bold text-text-heading">3. Business costs</span> ({mode === 'lean' ? 'COGS and Overhead' : 'COGS'})</li>
+            <li aria-hidden>→</li>
+            <li><span className="font-bold text-text-heading">4. Net</span> (like taxes, from what&apos;s left)</li>
           </ol>
           <p className="text-text-muted mt-1">Pick Top or Net for each deduction below. Any budget can still flip one.</p>
         </div>
         <form onSubmit={handleSubmit} className="space-y-4">
+          {/* Business style: what comes out before the Net deductions */}
+          <div>
+            <span className="block text-caption font-semibold text-text-heading mb-1.5">Business style</span>
+            <input type="hidden" name="business_mode" value={mode} />
+            <div role="radiogroup" aria-label="Business style" className="flex gap-1 bg-surface-beige/60 rounded-full p-1 max-w-md">
+              {([
+                { value: 'lean', label: 'Lean mode' },
+                { value: 'profit_first', label: 'Profit First' },
+              ] as const).map((o) => (
+                <button
+                  key={o.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === o.value}
+                  onClick={() => setMode(o.value)}
+                  className={`flex-1 rounded-full px-4 py-2 text-caption font-semibold transition-colors ${
+                    mode === o.value ? 'bg-bg-white shadow-card text-text-heading' : 'text-text-muted hover:text-text-heading'
+                  }`}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-[12px] text-text-muted mt-1.5 max-w-md">
+              {mode === 'lean'
+                ? 'COGS and Overhead come out before taxes, so you set aside what you actually owe and the rest stays with the work.'
+                : 'Only COGS comes out before taxes. Overhead is paid from what\'s left, so you over-save for taxes and profit.'}
+              {' '}Changes open budgets; completed ones keep their math.
+            </p>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
             {([
               { key: 'tithe', pctName: 'tithe_percentage', acctName: 'tithe_account', label: 'Tithe', pct: settings.tithe_percentage, acct: settings.tithe_account },

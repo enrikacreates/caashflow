@@ -5,7 +5,7 @@ import type { CostType } from '@/lib/types'
 const OPTIONS: { value: CostType | null; label: string; hint: string }[] = [
   { value: null, label: 'Household', hint: 'Not a business cost' },
   { value: 'cogs', label: 'COGS', hint: "A client project's direct cost. Comes out before taxes" },
-  { value: 'overhead', label: 'Overhead', hint: 'Ongoing cost to run the business. Tracked for tax time' },
+  { value: 'overhead', label: 'Overhead', hint: 'Ongoing cost to run the business. Comes out before taxes in Lean mode' },
 ]
 
 /** Household / COGS / Overhead. Renders a hidden `cost_type` input when `name` is given (form posts). */
@@ -49,7 +49,7 @@ export function CostTypePill({ costType }: { costType?: CostType | null }) {
   if (!costType) return null
   return (
     <span
-      title={costType === 'cogs' ? "COGS: comes out before taxes" : 'Overhead: business cost, tracked for tax time'}
+      title={costType === 'cogs' ? "COGS: comes out before taxes" : 'Overhead: comes out before taxes in Lean mode'}
       className={`inline-block whitespace-nowrap text-[10px] font-bold uppercase tracking-wide rounded-full px-2 py-0.5 ${
         costType === 'cogs' ? 'bg-pill-peach/50 text-text-heading' : 'bg-pill-lavender/70 text-text-heading'
       }`}

@@ -44,6 +44,7 @@ export async function updateSettings(formData: FormData) {
     monthly_expense_goal: expenseGoalRaw ? parseFloat(expenseGoalRaw) || null : null,
     monthly_income_goal: incomeGoalRaw ? parseFloat(incomeGoalRaw) || null : null,
     deduction_top: DEDUCTION_KEYS.filter((k) => formData.get(`${k}_top`) === '1'),
+    business_mode: formData.get('business_mode') === 'profit_first' ? 'profit_first' : 'lean',
     updated_at: new Date().toISOString(),
   }
 

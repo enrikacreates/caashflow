@@ -36,6 +36,8 @@ export interface Settings {
   monthly_income_goal: number | null
   // Deductions taken off the top (after fees, before the rest), Profit First style
   deduction_top: DeductionKey[] | null
+  /** lean: COGS + Overhead come out before net deductions. profit_first: only COGS */
+  business_mode?: BusinessMode
   // Account each deduction is set aside into — feeds the Account Transfers breakdown
   tithe_account: string | null
   savings_account: string | null
@@ -444,6 +446,8 @@ export type PeriodStatus = 'active' | 'complete'
 export type PeriodKind = 'monthly' | 'event'
 
 export type CostType = 'cogs' | 'overhead'
+
+export type BusinessMode = 'lean' | 'profit_first'
 export type InvoiceStatus = 'projected' | 'sent' | 'received'
 export type RequestStatus = 'requested' | 'approved' | 'purchased' | 'obtained'
 

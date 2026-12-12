@@ -47,7 +47,7 @@ import { smallConfetti, bigConfetti } from '@/lib/confetti'
 import { notifyError, notifyUndo } from '@/lib/toast'
 import { formatCurrency, formatDate, getOwedAmount, getPriorityPill, linkHref } from '@/lib/utils'
 import BudgetSummaryBar from '@/components/dashboard/BudgetSummaryBar'
-import { calculateDeductions, getDeductionBases, isGrossBasis, basisKey, DEDUCTION_KEYS, calculatePayNowTotal, calculateAccountTransferDetail, getDeductionAccountAllocations, getBudgetedAmount, isFullyPaid, calculatePeriodPaymentSummary, getSpentSoFar, cogsForSession } from '@/lib/calculations'
+import { calculateDeductions, getDeductionBases, isGrossBasis, basisKey, DEDUCTION_KEYS, calculatePayNowTotal, calculateAccountTransferDetail, getDeductionAccountAllocations, getBudgetedAmount, isFullyPaid, calculatePeriodPaymentSummary, getSpentSoFar, businessCostsForSession } from '@/lib/calculations'
 import type { DeductionMode } from '@/lib/calculations'
 import SavingsAllocationSection from '@/components/period-detail/SavingsAllocationSection'
 import PeriodRequestsPanel from '@/components/period-detail/PeriodRequestsPanel'
@@ -438,13 +438,15 @@ export default function PeriodDetailClient({
   const sessionIncome = incomeItems.reduce((s, i) => s + i.amount, 0)
   // Off-the-top adjustments (e.g. Stripe fees) come out of gross before the percentages
   const offTopAdjustment = optAdjustments.filter((a) => a.off_top).reduce((s, a) => s + (a.amount || 0), 0)
+  const businessCosts = businessCostsForSession(optExpenses, session.id, settings)
   const deductions = calculateDeductions(
     sessionIncome,
     settings,
     overridesLocal,
     getDeductionBases(incomeItems),
     offTopAdjustment,
-    cogsForSession(optExpenses, session.id)
+    businessCosts.cogs,
+    businessCosts.overhead
   )
   // Every budget shows deductions, events included (event income still starts
   // with deductions skipped, so the card reads $0 until some income takes them)
@@ -1712,8 +1714,16 @@ export default function PeriodDetailClient({
               </div>
               {isOpen('deductions') && (<>
               {/* Profit First order: gross → fees → gross deductions → COGS → net, what the Net percentages come out of */}
-              {(deductions.offTopDeductions > 0 || offTopAdjustment !== 0 || deductions.cogs > 0) && (
+              {(deductions.offTopDeductions > 0 || offTopAdjustment !== 0 || deductions.cogs > 0 || deductions.overhead > 0) && (
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-4 text-caption text-text-muted">
+                  {(deductions.cogs > 0 || deductions.overhead > 0) && (
+                    <span
+                      className="text-[10px] font-bold uppercase tracking-wide rounded-full px-2 py-0.5 bg-surface-mint text-text-heading"
+                      title={(settings.business_mode ?? 'lean') === 'lean' ? 'Lean mode: COGS and Overhead come out before taxes' : 'Profit First: only COGS comes out before taxes'}
+                    >
+                      {(settings.business_mode ?? 'lean') === 'lean' ? 'Lean mode' : 'Profit First'}
+                    </span>
+                  )}
                   <span>Gross <span className="font-bold text-text-heading">{formatCurrency(sessionIncome)}</span></span>
                   {offTopAdjustment !== 0 && (<>
                     <span aria-hidden>−</span>
@@ -1726,6 +1736,10 @@ export default function PeriodDetailClient({
                   {deductions.cogs > 0 && (<>
                     <span aria-hidden>−</span>
                     <span title="COGS bills funded from this session">COGS <span className="font-bold text-text-heading">{formatCurrency(deductions.cogs)}</span></span>
+                  </>)}
+                  {deductions.overhead > 0 && (<>
+                    <span aria-hidden>−</span>
+                    <span title="Overhead bills funded from this session (Lean mode)">Overhead <span className="font-bold text-text-heading">{formatCurrency(deductions.overhead)}</span></span>
                   </>)}
                   <span aria-hidden>=</span>
                   <span>Net <span className="font-bold text-text-heading">{formatCurrency(deductions.net)}</span></span>
