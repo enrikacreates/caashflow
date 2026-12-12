@@ -40,9 +40,11 @@ Budget management system for modern creative/entrepreneurial families. Used by E
 | `invoices` | Income tracking |
 | `budget_requests` | **UpNext** items (planned spending; never framed as asks). Statuses requested/approved/purchased/obtained read Up next/Planned/Bought/Got it. Got it or `archived_at` = tucked in Archived |
 | `budget_sessions` | Budgeting sittings within a month |
+| `period_expense_adjustments` | Spend ledger on tracker lines. `planned = true` = not spent yet (e.g. sent from Go-Go): never counts toward `paid_amount`; checking off (`setSpendPlanned`) books it. `source`/`source_ref` dedupe re-sends |
 | `bill_payments` | Bills paid outside a budget |
 | `debts`, `savings_goals` | Debt and savings tracking |
 | `accounts`, `priority_categories` | User-defined lists |
+| `connected_apps` | Apps paired with the family (first: Go-Go Magic List). Pairing code → long-lived key; only SHA-256 hashes stored. API: `/api/connect/{pair,budgets,plan,revoke}` (public in `proxy.ts`, key checked in each route via `lib/connect.ts`). Revoke in Settings → Connected apps |
 | `user_profiles` | Per-user profile (user_id = Better Auth id) |
 
 **Old Supabase data:** the `caashflow` schema on theDailyStory Supabase is a read-only backup until about 2027-01-08, then drop it (ask Enrika first). Move playbook: `~/dev/NEON-MOVE.md`.

@@ -497,7 +497,12 @@ export const period_expense_adjustments = pgTable("period_expense_adjustments", 
 	created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
 	updated_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
 	period_expense_payment_id: uuid(),
+	// Planned (not spent yet): left out of paid_amount until checked off. See drizzle/0004.
+	planned: boolean().default(false).notNull(),
+	source: text(),
+	source_ref: text(),
 }, (table) => [
+	uniqueIndex("period_expense_adjustments_source_ref_key").using("btree", table.period_expense_id.asc().nullsLast().op("uuid_ops"), table.source.asc().nullsLast().op("text_ops"), table.source_ref.asc().nullsLast().op("text_ops")).where(sql`(source_ref IS NOT NULL)`),
 	index("period_expense_adjustments_expense_idx").using("btree", table.period_expense_id.asc().nullsLast().op("uuid_ops")),
 	index("period_expense_adjustments_payment_idx").using("btree", table.period_expense_payment_id.asc().nullsLast().op("uuid_ops")),
 	index("period_expense_adjustments_team_idx").using("btree", table.team_id.asc().nullsLast().op("uuid_ops")),
@@ -848,4 +853,29 @@ export const savings_goals = pgTable("savings_goals", {
 			name: "savings_goals_team_id_fkey"
 		}).onDelete("cascade"),
 	check("savings_goals_goal_type_check", sql`goal_type = ANY (ARRAY['purchase'::text, 'fund'::text])`),
+]);
+
+// Apps paired with this family (drizzle/0004). A row starts as a pending pairing code and
+// gets token_hash once the other app redeems it. Only hashes are stored.
+export const connected_apps = pgTable("connected_apps", {
+	id: uuid().defaultRandom().primaryKey().notNull(),
+	team_id: uuid().notNull(),
+	app: text().notNull(),
+	pair_code_hash: text(),
+	pair_expires_at: timestamp({ withTimezone: true, mode: 'string' }),
+	token_hash: text(),
+	created_by: text(),
+	created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+	paired_at: timestamp({ withTimezone: true, mode: 'string' }),
+	last_used_at: timestamp({ withTimezone: true, mode: 'string' }),
+	revoked_at: timestamp({ withTimezone: true, mode: 'string' }),
+}, (table) => [
+	index("connected_apps_team_idx").using("btree", table.team_id.asc().nullsLast().op("uuid_ops")),
+	unique("connected_apps_pair_code_hash_key").on(table.pair_code_hash),
+	unique("connected_apps_token_hash_key").on(table.token_hash),
+	foreignKey({
+			columns: [table.team_id],
+			foreignColumns: [teams.id],
+			name: "connected_apps_team_id_fkey"
+		}).onDelete("cascade"),
 ]);

@@ -29,6 +29,7 @@ import {
   addExpenseSpend,
   updateExpenseSpend,
   removeExpenseSpend,
+  setSpendPlanned,
   transferFunds,
   uploadReceiptImage,
   extractReceiptTotal,
@@ -259,6 +260,7 @@ export default function PeriodDetailClient({
         | { kind: 'removePayment'; paymentId: string }
         | { kind: 'addSpend'; expenseId: string; paymentId: string | null; adjustment: PeriodExpenseAdjustment }
         | { kind: 'removeSpend'; adjustmentId: string }
+        | { kind: 'patchSpend'; adjustmentId: string; planned: boolean; amount: number }
     ) => {
       if (u.kind === 'remove') return state.filter((e) => e.id !== u.id)
       if (u.kind === 'add') return [...state, u.expense]
@@ -290,19 +292,34 @@ export default function PeriodDetailClient({
           return { ...e, adjustments: nextAdjustments, payments: nextPayments, paid_amount: (e.paid_amount ?? 0) + u.adjustment.amount }
         })
       }
+      if (u.kind === 'patchSpend') {
+        // Check off / un-check a planned spend: only booked (not planned) amounts count as spent.
+        return state.map((e) => {
+          const adj = (e.adjustments ?? []).find((a) => a.id === u.adjustmentId)
+          if (!adj) return e
+          const before = adj.planned ? 0 : adj.amount
+          const after = u.planned ? 0 : u.amount
+          return {
+            ...e,
+            adjustments: (e.adjustments ?? []).map((a) => (a.id === u.adjustmentId ? { ...a, planned: u.planned, amount: u.amount } : a)),
+            paid_amount: Math.max(0, (e.paid_amount ?? 0) + after - before),
+          }
+        })
+      }
       // removeSpend — drop the adjustment from the line and any installment that held it,
       // and roll back the paid_amount on both.
       return state.map((e) => {
         const adj = (e.adjustments ?? []).find((a) => a.id === u.adjustmentId)
         if (!adj) return e
+        const booked = adj.planned ? 0 : adj.amount
         return {
           ...e,
           adjustments: (e.adjustments ?? []).filter((a) => a.id !== u.adjustmentId),
-          paid_amount: Math.max(0, (e.paid_amount ?? 0) - adj.amount),
+          paid_amount: Math.max(0, (e.paid_amount ?? 0) - booked),
           payments: (e.payments ?? []).map((p) => {
             const inP = (p.adjustments ?? []).some((a) => a.id === u.adjustmentId)
             return inP
-              ? { ...p, adjustments: (p.adjustments ?? []).filter((a) => a.id !== u.adjustmentId), paid_amount: Math.max(0, (p.paid_amount ?? 0) - adj.amount) }
+              ? { ...p, adjustments: (p.adjustments ?? []).filter((a) => a.id !== u.adjustmentId), paid_amount: Math.max(0, (p.paid_amount ?? 0) - booked) }
               : p
           }),
         }
@@ -618,7 +635,7 @@ export default function PeriodDetailClient({
       if (field === 'paid') {
         // Funding/unfunding reconciles booked spend back to the logged total.
         const exp = optExpenses.find((e) => e.id === expenseId)
-        const ledger = (exp?.adjustments ?? []).reduce((s, a) => s + (a.amount || 0), 0)
+        const ledger = (exp?.adjustments ?? []).filter((a) => !a.planned).reduce((s, a) => s + (a.amount || 0), 0)
         applyExpenseOpt({ kind: 'field', id: expenseId, field: 'paid_amount', value: ledger })
         const res = await setExpenseFunded(expenseId, period.id, value)
         // Debt/savings book in full on funding → celebrate the milestone.
@@ -1006,7 +1023,7 @@ export default function PeriodDetailClient({
       })
     }
     const funded = exp ? (exp.amount_override ?? exp.default_amount) : 0
-    const ledger = (exp?.adjustments ?? []).reduce((s, a) => s + (a.amount || 0), 0)
+    const ledger = (exp?.adjustments ?? []).filter((a) => !a.planned).reduce((s, a) => s + (a.amount || 0), 0)
     startTransition(async () => {
       applyExpenseOpt({ kind: 'field', id, field: 'cleared', value })
       applyExpenseOpt({ kind: 'field', id, field: 'is_complete', value })
@@ -1147,6 +1164,14 @@ export default function PeriodDetailClient({
       catch { notifyError() }
     })
 
+  // Check off a planned spend (e.g. from Go-Go Magic List) at what was actually paid, or put it back to planned.
+  const handleSetSpendPlanned = (adjustmentId: string, planned: boolean, amount: number) =>
+    startTransition(async () => {
+      applyExpenseOpt({ kind: 'patchSpend', adjustmentId, planned, amount })
+      try { await setSpendPlanned(adjustmentId, period.id, planned, amount) }
+      catch { notifyError() }
+    })
+
   // Cover an overage by pulling funded dollars from another line into this one.
   const handleTransferFunds = (fromId: string, toId: string, amount: number) =>
     startTransition(async () => {
@@ -1235,7 +1260,7 @@ export default function PeriodDetailClient({
             applyExpenseOpt({ kind: 'payment', id: p.id, field: 'pay_now', value: false })
           }
         } else if (e.pay_now) {
-          const ledger = (e.adjustments ?? []).reduce((sum, a) => sum + (a.amount || 0), 0)
+          const ledger = (e.adjustments ?? []).filter((a) => !a.planned).reduce((sum, a) => sum + (a.amount || 0), 0)
           applyExpenseOpt({ kind: 'field', id: e.id, field: 'cleared', value: true })
           applyExpenseOpt({ kind: 'field', id: e.id, field: 'is_complete', value: true })
           applyExpenseOpt({ kind: 'field', id: e.id, field: 'paid', value: true })
@@ -2195,6 +2220,7 @@ export default function PeriodDetailClient({
                     onAddSpend={handleAddSpend}
                     onRemoveSpend={handleRemoveSpend}
                     onAttachSpendImage={handleAttachSpendImage}
+                    onSetSpendPlanned={handleSetSpendPlanned}
                     onTransferFunds={handleTransferFunds}
                     onOpenMoveFunds={openMoveFunds}
                     siblingExpenses={optExpenses}
@@ -2379,6 +2405,7 @@ export default function PeriodDetailClient({
                       onAddSpend={handleAddSpend}
                       onRemoveSpend={handleRemoveSpend}
                       onAttachSpendImage={handleAttachSpendImage}
+                      onSetSpendPlanned={handleSetSpendPlanned}
                       onTransferFunds={handleTransferFunds}
                       onOpenMoveFunds={openMoveFunds}
                       siblingExpenses={optExpenses}
@@ -2593,7 +2620,7 @@ function IncomeRow({
 }
 
 function SpendLedger({
-  funded, spent, adjustments, onAdd, onRemove, onAttachImage, coverSources, onCover, onOpenMoveFunds, isLocked, inputClass,
+  funded, spent, adjustments, onAdd, onRemove, onAttachImage, onSetPlanned, coverSources, onCover, onOpenMoveFunds, isLocked, inputClass,
 }: {
   funded: number
   spent: number
@@ -2601,6 +2628,7 @@ function SpendLedger({
   onAdd: (amount: number, note: string | null, imageUrl: string | null) => void
   onRemove: (adjustmentId: string) => void
   onAttachImage: (adjustmentId: string, imageUrl: string) => void
+  onSetPlanned?: (adjustmentId: string, planned: boolean, amount: number) => void
   coverSources?: { id: string; name: string; available: number }[]
   onCover?: (fromId: string, amount: number) => void
   onOpenMoveFunds?: () => void
@@ -2609,6 +2637,22 @@ function SpendLedger({
 }) {
   const remaining = funded - spent
   const overage = Math.round(-remaining * 100) / 100 // positive when overspent
+  // Planned entries (e.g. sent from Go-Go Magic List) aren't spent yet: they show apart and
+  // don't count toward Spent or Left until checked off.
+  const plannedRows = adjustments.filter((a) => a.planned)
+  const spentRows = adjustments.filter((a) => !a.planned)
+  const plannedTotal = plannedRows.reduce((s, a) => s + (a.amount || 0), 0)
+  const plannedOver = Math.round((spent + plannedTotal - funded) * 100) / 100
+  const [checkingId, setCheckingId] = useState<string | null>(null)
+  const [checkAmt, setCheckAmt] = useState('')
+  const startCheck = (a: PeriodExpenseAdjustment) => { setCheckingId(a.id); setCheckAmt(String(a.amount)) }
+  const cancelCheck = () => { setCheckingId(null); setCheckAmt('') }
+  const confirmCheck = () => {
+    const amt = parseFloat(checkAmt)
+    if (!checkingId || !onSetPlanned || isNaN(amt) || amt < 0) return
+    onSetPlanned(checkingId, false, Math.round(amt * 100) / 100)
+    cancelCheck()
+  }
   const [coverFrom, setCoverFrom] = useState('')
   const [coverAmt, setCoverAmt] = useState('')
   const coverSource = (coverSources ?? []).find((s) => s.id === coverFrom)
@@ -2674,6 +2718,12 @@ function SpendLedger({
         <span className="mx-1">·</span>
         Spent <span className="font-bold text-text-heading">{formatCurrency(spent)}</span>
         <span className="mx-1">·</span>
+        {plannedTotal > 0.005 && (
+          <>
+            Planned <span className="font-bold text-text-heading">{formatCurrency(plannedTotal)}</span>
+            <span className="mx-1">·</span>
+          </>
+        )}
         {remaining > 0.005 ? (
           <span className="text-success font-bold">{formatCurrency(remaining)} left</span>
         ) : remaining < -0.005 ? (
@@ -2681,7 +2731,55 @@ function SpendLedger({
         ) : (
           <span className="text-success font-bold">fully spent</span>
         )}
+        {plannedTotal > 0.005 && plannedOver > 0.005 && (
+          <span className="block text-warning font-semibold mt-0.5">Planned + spent is {formatCurrency(plannedOver)} over this line</span>
+        )}
       </div>
+      {plannedRows.length > 0 && (
+        <ul className="space-y-1 mb-2 max-w-md" aria-label="Planned, not spent yet">
+          {plannedRows.map((a) => (
+            <li key={a.id} className="flex items-center gap-2 text-caption">
+              <input
+                type="checkbox"
+                checked={checkingId === a.id}
+                disabled={isLocked || !onSetPlanned}
+                onChange={() => (checkingId === a.id ? cancelCheck() : startCheck(a))}
+                title="Bought it: check off and confirm what you paid"
+                aria-label={`Mark ${a.note || 'item'} as spent`}
+                className="shrink-0 accent-primary-teal"
+              />
+              <span className="flex-1 text-text-muted truncate">{a.note || '—'}</span>
+              {checkingId === a.id ? (
+                <span className="inline-flex items-center gap-1">
+                  <input
+                    type="number"
+                    step="0.01"
+                    autoFocus
+                    value={checkAmt}
+                    onChange={(e) => setCheckAmt(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') confirmCheck()
+                      if (e.key === 'Escape') cancelCheck()
+                    }}
+                    aria-label="Amount actually spent"
+                    className={`w-20 text-right ${inputClass}`}
+                  />
+                  <button type="button" onClick={confirmCheck} className="bg-primary-teal text-text-inverse rounded-full px-2.5 py-1 text-[10px] font-bold hover:opacity-90">Spent</button>
+                  <button type="button" onClick={cancelCheck} title="Cancel" className="text-text-muted hover:text-warning text-[10px]">✕</button>
+                </span>
+              ) : (
+                <>
+                  <span className="text-text-muted italic text-[10px]">planned</span>
+                  <span className="font-semibold text-text-muted">{formatCurrency(a.amount)}</span>
+                  {!isLocked && (
+                    <button onClick={() => onRemove(a.id)} title="Remove this planned item" className="text-text-muted hover:text-warning text-[10px]">✕</button>
+                  )}
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
       {showCover && (
         <div className="bg-warning/10 rounded-sm p-2.5 mb-2 max-w-md">
           <div className="flex items-center justify-between mb-1.5">
@@ -2728,11 +2826,23 @@ function SpendLedger({
           </div>
         </div>
       )}
-      {hasLedger && (
+      {hasLedger && spentRows.length > 0 && (
         <ul className="space-y-1 mb-2 max-w-md">
-          {adjustments.map((a) => (
+          {spentRows.map((a) => (
             <li key={a.id} className="flex items-center gap-2 text-caption">
-              <span className="text-text-muted text-[10px] w-14 shrink-0">{formatDate(a.created_at)}</span>
+              {!a.source && spentRows.some((r) => r.source) && <span className="w-[13px] shrink-0" aria-hidden="true" />}
+              {a.source && (
+                <input
+                  type="checkbox"
+                  checked
+                  disabled={isLocked || !onSetPlanned}
+                  onChange={() => onSetPlanned?.(a.id, true, a.amount)}
+                  title="Not bought after all: back to planned"
+                  aria-label={`Put ${a.note || 'item'} back to planned`}
+                  className="shrink-0 accent-primary-teal"
+                />
+              )}
+              <span className="text-text-muted text-[10px] w-14 shrink-0">{formatDate(a.spent_at || a.created_at)}</span>
               <span className="flex-1 text-text-heading truncate">{a.note || '—'}</span>
               <span className="font-bold text-text-heading">{formatCurrency(a.amount)}</span>
               {a.image_url ? (
@@ -2802,6 +2912,7 @@ function ExpenseRow({
   onAddSpend,
   onRemoveSpend,
   onAttachSpendImage,
+  onSetSpendPlanned,
   onTransferFunds,
   onOpenMoveFunds,
   siblingExpenses,
@@ -2830,6 +2941,7 @@ function ExpenseRow({
   onAddSpend: (id: string, amount: number, note: string | null, imageUrl?: string | null, paymentId?: string | null) => void
   onRemoveSpend: (adjustmentId: string) => void
   onAttachSpendImage: (adjustmentId: string, imageUrl: string | null) => void
+  onSetSpendPlanned?: (adjustmentId: string, planned: boolean, amount: number) => void
   onTransferFunds: (fromId: string, toId: string, amount: number) => void
   onOpenMoveFunds: (expense: PeriodExpense) => void
   siblingExpenses: PeriodExpense[]
@@ -2864,6 +2976,7 @@ function ExpenseRow({
   const hasLedger = adjustments.length > 0
   const spent = getSpentSoFar(expense) // booked spend (cached in paid_amount)
   const remaining = owed - spent
+  const plannedTotal = adjustments.filter((a) => a.planned).reduce((s, a) => s + (a.amount || 0), 0)
   // Draw-down (funded readout + Log) is only for tracked, non-linked categories (groceries, gas…).
   // Fixed bills + debt/savings aren't pay-as-you-go: funding books them in full, no logging.
   const isLinked = !!(expense.debt_id || expense.savings_goal_id)
@@ -3054,6 +3167,7 @@ function ExpenseRow({
               {isDrawDown && !expense.is_split && hasLedger && (
                 <div className="text-[10px] mt-0.5 whitespace-nowrap">
                   <span className="text-text-muted">{formatCurrency(spent)} spent</span>
+                  {plannedTotal > 0.005 && <span className="text-text-muted ml-1">· {formatCurrency(plannedTotal)} planned</span>}
                   {remaining > 0.005 ? (
                     <span className="text-success font-bold ml-1">{formatCurrency(remaining)} left</span>
                   ) : remaining < -0.005 ? (
@@ -3244,6 +3358,7 @@ function ExpenseRow({
               onAdd={(amount, note, imageUrl) => onAddSpend(expense.id, amount, note, imageUrl)}
               onRemove={onRemoveSpend}
               onAttachImage={onAttachSpendImage}
+              onSetPlanned={onSetSpendPlanned}
               coverSources={coverSources}
               onCover={(fromId, amount) => onTransferFunds(fromId, expense.id, amount)}
               onOpenMoveFunds={() => onOpenMoveFunds(expense)}

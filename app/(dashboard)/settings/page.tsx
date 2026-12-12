@@ -2,6 +2,7 @@ import { getSettings, getAccounts, getPriorityCategories } from '@/app/actions/s
 import { getTeamMembers, getUserTeamsWithNames } from '@/app/actions/team'
 import { getProfile } from '@/app/actions/profile'
 import { getFamilyShareInfo } from '@/app/actions/requests'
+import { getConnectedApps } from '@/app/actions/connected-apps'
 import { getAuthUser } from '@/lib/session'
 import SettingsForm from '@/components/settings/SettingsForm'
 import DataManagement from '@/components/settings/DataManagement'
@@ -10,10 +11,11 @@ import AccountsPanel from '@/components/settings/AccountsPanel'
 import CategoriesPanel from '@/components/settings/CategoriesPanel'
 import ProfilePanel from '@/components/settings/ProfilePanel'
 import FamilyShareCard from '@/components/settings/FamilyShareCard'
+import ConnectedAppsCard from '@/components/settings/ConnectedAppsCard'
 import type { Settings } from '@/lib/types'
 
 export default async function SettingsPage() {
-  const [settings, members, user, accounts, categories, profile, teams, family] = await Promise.all([
+  const [settings, members, user, accounts, categories, profile, teams, family, connectedApps] = await Promise.all([
     getSettings() as Promise<Settings>,
     getTeamMembers(),
     getAuthUser(),
@@ -22,6 +24,7 @@ export default async function SettingsPage() {
     getProfile(),
     getUserTeamsWithNames(),
     getFamilyShareInfo(),
+    getConnectedApps(),
   ])
 
   return (
@@ -37,6 +40,7 @@ export default async function SettingsPage() {
         teams={teams ?? []}
       />
       <FamilyShareCard name={family?.name ?? ''} slug={family?.slug ?? null} />
+      <ConnectedAppsCard apps={connectedApps} />
       <SettingsForm settings={settings} accounts={accounts ?? []} />
       <AccountsPanel accounts={accounts ?? []} />
       <CategoriesPanel categories={categories ?? []} />

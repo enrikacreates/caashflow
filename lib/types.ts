@@ -181,6 +181,10 @@ export interface PeriodExpenseAdjustment {
   amount: number
   note: string | null
   image_url: string | null
+  // Planned = not spent yet (e.g. sent from Go-Go Magic List). Left out of spent totals until checked off.
+  planned?: boolean
+  source?: string | null
+  source_ref?: string | null
   spent_at: string
   sort_order: number
   created_at: string

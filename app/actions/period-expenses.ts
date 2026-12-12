@@ -796,6 +796,7 @@ async function reconcileExpenseSpend(
       eq(pea.period_expense_id, expenseId),
       eq(pea.team_id, teamId),
       isNull(pea.period_expense_payment_id), // whole-line spends only; installment spends reconcile per sub-payment
+      eq(pea.planned, false), // planned (not spent yet) entries never count as spent
     ))
 
   const ledgerSum = round2((rows ?? []).reduce((s, r) => s + (Number(r.amount) || 0), 0))
@@ -847,7 +848,7 @@ async function reconcilePaymentSpend(teamId: string, paymentId: string): Promise
   const rows = await db
     .select({ amount: pea.amount })
     .from(pea)
-    .where(and(eq(pea.period_expense_payment_id, paymentId), eq(pea.team_id, teamId)))
+    .where(and(eq(pea.period_expense_payment_id, paymentId), eq(pea.team_id, teamId), eq(pea.planned, false)))
 
   const ledgerSum = round2((rows ?? []).reduce((s, r) => s + (Number(r.amount) || 0), 0))
   const funded = Number(pay.amount) || 0
@@ -937,6 +938,42 @@ export async function updateExpenseSpend(
   await db
     .update(pea)
     .set({ ...data, updated_at: new Date().toISOString() })
+    .where(and(eq(pea.id, adjustmentId), eq(pea.team_id, teamId)))
+
+  if (row.period_expense_payment_id) await reconcilePaymentSpend(teamId, row.period_expense_payment_id)
+  else await reconcileExpenseSpend(teamId, row.period_expense_id)
+  revalidatePath(`/periods/${periodId}`)
+  revalidatePath('/periods')
+  revalidatePath('/')
+}
+
+/**
+ * Check off (or un-check) a planned spend, e.g. an item sent from Go-Go Magic List.
+ * Checking it books it as spent, optionally at the amount actually paid; un-checking puts it
+ * back to planned and takes it out of the spent total.
+ */
+export async function setSpendPlanned(adjustmentId: string, periodId: string, planned: boolean, amount?: number) {
+  const teamId = await getWritableTeamId()
+
+  const [row] = await db
+    .select({ period_expense_id: pea.period_expense_id, period_expense_payment_id: pea.period_expense_payment_id })
+    .from(pea)
+    .where(and(eq(pea.id, adjustmentId), eq(pea.team_id, teamId)))
+  if (!row) throw new Error('Spend entry not found')
+
+  const update: { planned: boolean; updated_at: string; amount?: number; spent_at?: string } = {
+    planned,
+    updated_at: new Date().toISOString(),
+  }
+  if (amount !== undefined) {
+    if (!Number.isFinite(amount) || amount < 0) throw new Error('Amount must be zero or more')
+    update.amount = round2(amount)
+  }
+  if (!planned) update.spent_at = new Date().toISOString()
+
+  await db
+    .update(pea)
+    .set(update)
     .where(and(eq(pea.id, adjustmentId), eq(pea.team_id, teamId)))
 
   if (row.period_expense_payment_id) await reconcilePaymentSpend(teamId, row.period_expense_payment_id)

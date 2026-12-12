@@ -13,7 +13,8 @@ export async function proxy(request: NextRequest) {
     pathname.startsWith('/auth/') ||
     pathname.startsWith('/api/auth/') ||
     pathname.startsWith('/join/') ||
-    pathname.startsWith('/request/')
+    pathname.startsWith('/request/') ||
+    pathname.startsWith('/api/connect/') // connected apps: their own key, checked in each route
 
   const signedIn = !!getSessionCookie(request)
 
