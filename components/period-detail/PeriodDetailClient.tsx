@@ -2240,6 +2240,23 @@ export default function PeriodDetailClient({
           </div>
         )}
         {canFill && fillResult?.from === 'expenses' && fillNote('-mt-1 mb-3')}
+        {/* Phones hide the Priority and Due columns, so their sort lives here */}
+        <div role="group" aria-label="Sort expenses" className="sm:hidden flex flex-wrap items-center gap-1.5 mb-3 text-caption">
+          <span className="text-text-muted mr-0.5">Sort</span>
+          {([['priority_category', 'Priority'], ['due_day', 'Due date'], ['name', 'Name'], ['default_amount', 'Amount']] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={sortKey === key}
+              onClick={() => handleSort(key)}
+              className={`rounded-full px-3 py-1 font-semibold transition-colors ${
+                sortKey === key ? 'bg-primary-teal/15 text-primary-teal' : 'bg-bg-white shadow-card text-text-muted hover:text-text-heading'
+              }`}
+            >
+              {label}{sortKey === key && <span className="ml-1 text-[10px]">{sortDir === 'asc' ? '▲' : '▼'}</span>}
+            </button>
+          ))}
+        </div>
         <FloatingColumnLabels boxRef={expensesBoxRef} />
         <div ref={expensesBoxRef} className="rounded-lg overflow-auto max-h-[70vh]">
             <table className="w-full border-separate border-spacing-0">
