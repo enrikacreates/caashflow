@@ -372,6 +372,8 @@ export interface BillPayment {
   for_month: string | null
   note: string | null
   created_at: string
+  /** Set when an event budget's line paid this monthly bill */
+  source_expense_id?: string | null
 }
 
 export type DeductionKey = 'tithe' | 'savings' | 'tax' | 'profit' | 'fun_money'

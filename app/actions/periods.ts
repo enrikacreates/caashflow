@@ -5,6 +5,7 @@ import { db, schema } from '@/lib/db'
 import { getUserTeamId, getWritableTeamId } from '@/lib/session'
 import { revalidatePath } from 'next/cache'
 import { applyWaitingBillPayments } from '@/app/actions/period-expenses'
+import { uncoverEventLines } from '@/lib/event-cover'
 import { budgetLineFor } from '@/lib/annual'
 import type { UpcomingBudget } from '@/lib/upcoming'
 import type {
@@ -229,6 +230,12 @@ export async function deleteBudgetPeriod(id: string) {
   const teamId = await getWritableTeamId()
 
   const bp = schema.budget_periods
+  // An event budget's paid monthly bills reopen in their monthly budgets first
+  const lines = await db
+    .select({ id: schema.period_expenses.id })
+    .from(schema.period_expenses)
+    .where(and(eq(schema.period_expenses.period_id, id), eq(schema.period_expenses.team_id, teamId)))
+  await uncoverEventLines(teamId, lines.map((l) => l.id))
   await db.delete(bp).where(and(eq(bp.id, id), eq(bp.team_id, teamId)))
 
   revalidatePath('/periods')
@@ -423,7 +430,10 @@ export async function getPeriodDetail(periodId: string) {
       : Promise.resolve([]),
     expenseIds.length
       ? db.select().from(t.bill_payments)
-          .where(and(eq(t.bill_payments.team_id, teamId), inArray(t.bill_payments.expense_id, expenseIds)))
+          .where(and(
+            eq(t.bill_payments.team_id, teamId),
+            or(inArray(t.bill_payments.expense_id, expenseIds), inArray(t.bill_payments.source_expense_id, expenseIds)),
+          ))
       : Promise.resolve([]),
   ])
 

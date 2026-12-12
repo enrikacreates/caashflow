@@ -161,6 +161,7 @@ export const bill_payments = pgTable("bill_payments", {
 	note: text(),
 	prior_amount_override: numeric({ mode: 'number' }),
 	created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+	source_expense_id: uuid(),
 }, (table) => [
 	uniqueIndex("bill_payments_one_per_line").using("btree", table.expense_id.asc().nullsLast().op("uuid_ops")).where(sql`(expense_id IS NOT NULL)`),
 	uniqueIndex("bill_payments_one_per_month").using("btree", table.base_item_id.asc().nullsLast().op("date_ops"), table.for_month.asc().nullsLast().op("date_ops")).where(sql`(expense_id IS NULL)`),

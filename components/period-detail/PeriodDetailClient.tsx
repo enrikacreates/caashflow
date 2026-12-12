@@ -2,7 +2,7 @@
 
 import { useState, useTransition, useCallback, useRef, useEffect, useOptimistic } from 'react'
 import { useRouter } from 'next/navigation'
-import { ChevronsDownUp, ChevronsUpDown, Pencil, Camera, Eye, EyeOff, Search, X, ChevronDown } from 'lucide-react'
+import { ChevronsDownUp, ChevronsUpDown, Pencil, Camera, Eye, EyeOff, Search, X, ChevronDown, Plus } from 'lucide-react'
 import {
   updateExpenseField,
   setPayNowMany,
@@ -60,6 +60,7 @@ import PourIcon from '@/components/ui/PourIcon'
 import MathInput from '@/components/ui/MathInput'
 import { hasCents, roundUpToDollar } from '@/lib/math-input'
 import RecentActivity from '@/components/period-detail/RecentActivity'
+import AddMonthlyBillPicker from '@/components/period-detail/AddMonthlyBillPicker'
 import { expenseLabel } from '@/lib/annual'
 import type { EarlierBill, LinkedInvoiceRow } from '@/lib/sessions'
 import type {
@@ -226,6 +227,7 @@ export default function PeriodDetailClient({
   // the eye to reveal it (useful when an event was converted from a monthly budget
   // and you still want occasional access to the baseline bills).
   const [showBaselineExpenses, setShowBaselineExpenses] = useState(period.kind !== 'event')
+  const [addBillOpen, setAddBillOpen] = useState(false)
   const isOpen = (k: string) => !collapsed[k]
   const toggleSection = (k: string) => setCollapsed((c) => ({ ...c, [k]: !c[k] }))
   const allCollapsed = SECTION_KEYS.every((k) => collapsed[k])
@@ -2043,6 +2045,15 @@ export default function PeriodDetailClient({
               </button>
             )}
           </h2>
+          {period.kind === 'event' && !isLocked && isOpen('expenses') && (
+            <button
+              type="button"
+              onClick={() => setAddBillOpen(true)}
+              className="order-last sm:order-none inline-flex items-center gap-1 rounded-full bg-bg-white shadow-card px-3.5 py-2 text-[12px] font-semibold text-primary hover:bg-surface-beige/60 transition-colors"
+            >
+              <Plus size={13} aria-hidden="true" /> Add a monthly bill
+            </button>
+          )}
           {/* Payment rollup — funnel: budgeted → funded(Paid) → spent → cleared, plus total */}
           <div className="flex items-center gap-x-2 gap-y-1 text-[12px] flex-wrap whitespace-nowrap">
             <span className="text-text-muted">Budgeted <span className="font-bold text-text-heading">{formatCurrency(sectionPaymentSummary.budgeted)}</span></span>
@@ -2433,6 +2444,13 @@ export default function PeriodDetailClient({
           onSaved={(patch) => applyExpenseOpt({ kind: 'patch', id: editExpense.id, patch })}
           onArchived={() => applyExpenseOpt({ kind: 'remove', id: editExpense.id })}
           onClose={() => { setEditExpense(null); setEditFocusMove(false) }}
+        />
+      )}
+
+      {addBillOpen && (
+        <AddMonthlyBillPicker
+          periodId={period.id}
+          onClose={() => { setAddBillOpen(false); setShowBaselineExpenses(true) }}
         />
       )}
 

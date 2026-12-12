@@ -1,8 +1,9 @@
 'use server'
 
-import { and, count, desc, eq, getTableColumns, inArray, isNull } from 'drizzle-orm'
+import { and, asc, count, desc, eq, getTableColumns, inArray, isNull } from 'drizzle-orm'
 import { db, schema } from '@/lib/db'
 import { getWritableTeamId } from '@/lib/session'
+import { syncEventCover, uncoverEventLines } from '@/lib/event-cover'
 import { revalidatePath } from 'next/cache'
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3'
 import Anthropic from '@anthropic-ai/sdk'
@@ -200,6 +201,8 @@ export async function markExpensePaid(expenseId: string): Promise<{
     }
   }
 
+  await syncEventCover(teamId, expenseId)
+
   revalidatePath(`/periods/${expense.period_id}`)
   revalidatePath('/periods')
   return { exceedsMinimum, savingsExceedsMonthly, savingsAchieved }
@@ -219,6 +222,7 @@ export async function updateExpenseField(
     .returning({ period_id: pe.period_id })
 
   if (!data) throw new Error('Failed to update expense field: expense not found')
+  await syncEventCover(teamId, expenseId)
 
   revalidatePath('/periods')
   if (data?.period_id) revalidatePath(`/periods/${data.period_id}`)
@@ -277,6 +281,7 @@ export async function updateExpenseBulk(
     .update(pe)
     .set({ ...expenseUpdateFrom(data, 'Failed to bulk update expense'), updated_at: new Date().toISOString() })
     .where(and(eq(pe.id, expenseId), eq(pe.team_id, teamId)))
+  await syncEventCover(teamId, expenseId)
 
   revalidatePath('/periods')
 }
@@ -516,6 +521,7 @@ export async function addOneTimeExpense(
 /** Delete a period expense (used for ad-hoc one-time items; sub-payments cascade). */
 export async function removePeriodExpense(id: string, periodId: string) {
   const teamId = await getWritableTeamId()
+  await uncoverEventLines(teamId, [id])
 
   await db
     .delete(pe)
@@ -827,6 +833,7 @@ async function reconcileExpenseSpend(
     .update(pe)
     .set(update)
     .where(and(eq(pe.id, expenseId), eq(pe.team_id, teamId)))
+  await syncEventCover(teamId, expenseId)
 
   return flags
 }
@@ -1822,6 +1829,100 @@ export async function reorderPeriodLines(periodId: string, ids: string[]) {
     for (const [i, id] of ids.entries()) {
       await tx.update(pe).set({ sort_order: base + i, updated_at: now }).where(and(eq(pe.id, id), eq(pe.team_id, teamId)))
     }
+  })
+
+  revalidatePath(`/periods/${periodId}`)
+}
+
+/* ─── Monthly bills inside an event budget ─────────────────────────── */
+
+export type BaselinePick = {
+  id: string
+  name: string
+  default_amount: number
+  frequency: string | null
+  priority_category: string | null
+  added: boolean
+}
+
+/** Baseline bills to pick from in an event budget, flagged when already added there. */
+export async function getBaselineForEvent(periodId: string): Promise<BaselinePick[]> {
+  const teamId = await getWritableTeamId()
+  const [items, inEvent] = await Promise.all([
+    db
+      .select({
+        id: baseItems.id,
+        name: baseItems.name,
+        default_amount: baseItems.default_amount,
+        frequency: baseItems.frequency,
+        priority_category: baseItems.priority_category,
+      })
+      .from(baseItems)
+      .where(and(eq(baseItems.team_id, teamId), isNull(baseItems.archived_at)))
+      .orderBy(asc(baseItems.sort_order)),
+    db
+      .select({ base_item_id: pe.base_item_id })
+      .from(pe)
+      .where(and(eq(pe.team_id, teamId), eq(pe.period_id, periodId))),
+  ])
+  const added = new Set(inEvent.map((r) => r.base_item_id).filter(Boolean))
+  return items.map((i) => ({ ...i, default_amount: Number(i.default_amount) || 0, added: added.has(i.id) }))
+}
+
+/** Add a Baseline bill to an event budget so it can be paid from the event. */
+export async function addBaselineToEvent(periodId: string, baseItemId: string) {
+  const teamId = await getWritableTeamId()
+
+  const [period] = await db
+    .select({ kind: periods.kind })
+    .from(periods)
+    .where(and(eq(periods.id, periodId), eq(periods.team_id, teamId)))
+  if (!period) throw new Error('Budget not found')
+  if (period.kind !== 'event') throw new Error('Monthly bills can only be added to event budgets')
+
+  const [item] = await db
+    .select()
+    .from(baseItems)
+    .where(and(eq(baseItems.id, baseItemId), eq(baseItems.team_id, teamId)))
+  if (!item) throw new Error('Bill not found')
+
+  const [dupe] = await db
+    .select({ id: pe.id })
+    .from(pe)
+    .where(and(eq(pe.team_id, teamId), eq(pe.period_id, periodId), eq(pe.base_item_id, baseItemId)))
+    .limit(1)
+  if (dupe) return
+
+  const [{ n }] = await db
+    .select({ n: count() })
+    .from(pe)
+    .where(and(eq(pe.team_id, teamId), eq(pe.period_id, periodId)))
+
+  await db.insert(pe).values({
+    period_id: periodId,
+    team_id: teamId,
+    base_item_id: item.id,
+    name: item.name,
+    default_amount: item.default_amount,
+    due_day: item.due_day,
+    account: item.account,
+    priority_category: item.priority_category,
+    frequency: item.frequency,
+    auto_pay: item.auto_pay,
+    pay_url: item.pay_url,
+    notes: item.notes,
+    tags: item.tags || [],
+    debt_id: item.debt_id ?? null,
+    savings_goal_id: item.savings_goal_id ?? null,
+    track_spending: item.track_spending ?? false,
+    pay_now: false,
+    transferred: false,
+    paid: false,
+    cleared: false,
+    amount_override: null,
+    override_notes: null,
+    paid_amount: 0,
+    sort_order: Number(n) || 0,
   })
 
   revalidatePath(`/periods/${periodId}`)
