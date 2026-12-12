@@ -1,6 +1,6 @@
 'use server'
 
-import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, ne } from 'drizzle-orm'
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm'
 import { db, schema } from '@/lib/db'
 import { getUserTeamId, getWritableTeamId } from '@/lib/session'
 import { revalidatePath } from 'next/cache'
@@ -25,6 +25,12 @@ function formInt(formData: FormData, key: string): number | null {
   return Number.isNaN(n) ? null : n
 }
 
+/** COGS / Overhead / none from the form's cost_type field */
+function formCostType(formData: FormData): 'cogs' | 'overhead' | null {
+  const v = formData.get('cost_type')
+  return v === 'cogs' || v === 'overhead' ? v : null
+}
+
 export async function createBaseBudgetItem(formData: FormData) {
   const teamId = await getWritableTeamId()
 
@@ -38,6 +44,7 @@ export async function createBaseBudgetItem(formData: FormData) {
     frequency: formData.get('frequency') as string || 'Monthly',
     auto_pay: formData.get('auto_pay') === 'on',
     track_spending: formData.get('track_spending') === 'on',
+    cost_type: formCostType(formData),
     pay_url: (formData.get('pay_url') as string || '').trim() || null,
     notes: formData.get('notes') as string || null,
     tags: (formData.get('tags') as string || '').split(',').map(t => t.trim()).filter(Boolean),
@@ -79,6 +86,7 @@ export async function createBaseItemFromExpense(formData: FormData, expenseId: s
     frequency: formData.get('frequency') as string || 'Monthly',
     auto_pay: formData.get('auto_pay') === 'on',
     track_spending: formData.get('track_spending') === 'on',
+    cost_type: formCostType(formData),
     pay_url: (formData.get('pay_url') as string || '').trim() || null,
     notes: formData.get('notes') as string || null,
     tags: (formData.get('tags') as string || '').split(',').map(t => t.trim()).filter(Boolean),
@@ -118,6 +126,7 @@ export async function updateBaseBudgetItem(formData: FormData) {
     frequency: formData.get('frequency') as string || 'Monthly',
     auto_pay: formData.get('auto_pay') === 'on',
     track_spending: formData.get('track_spending') === 'on',
+    cost_type: formCostType(formData),
     pay_url: (formData.get('pay_url') as string || '').trim() || null,
     notes: formData.get('notes') as string || null,
     tags: (formData.get('tags') as string || '').split(',').map(t => t.trim()).filter(Boolean),
@@ -133,12 +142,12 @@ export async function updateBaseBudgetItem(formData: FormData) {
     .set(updates)
     .where(and(eq(t.id, id), eq(t.team_id, teamId)))
 
-  // The pay link follows the bill into budgets already made, on lines not yet settled.
-  // Only the link: amounts and everything money-related on those lines stay as they are.
+  // The pay link and COGS/Overhead follow the bill into budgets already made, on lines
+  // not yet settled. Amounts and everything else money-related stay as they are.
   const pe = schema.period_expenses
   await db
     .update(pe)
-    .set({ pay_url: updates.pay_url?.trim() || null, updated_at: new Date().toISOString() })
+    .set({ pay_url: updates.pay_url?.trim() || null, cost_type: updates.cost_type, updated_at: new Date().toISOString() })
     .where(and(
       eq(pe.team_id, teamId),
       eq(pe.base_item_id, id),
@@ -336,6 +345,7 @@ export async function restoreBaseItem(id: string, currentMonth: string) {
         debt_id: item.debt_id ?? null,
         savings_goal_id: item.savings_goal_id ?? null,
         track_spending: item.track_spending ?? false,
+        cost_type: item.cost_type ?? null,
         sort_order: item.sort_order ?? 0,
       })
     }
@@ -392,4 +402,38 @@ export async function reorderBaseItems(ids: string[]) {
   revalidatePath('/base-budget')
   revalidatePath('/periods', 'layout')
   revalidatePath('/')
+}
+
+/**
+ * COGS and Overhead paid this year, for tax time. Counts lines funded or settled in
+ * monthly budgets of `year` and event budgets made in `year`. A monthly bill closed
+ * by an event payment counts once (the event's line).
+ */
+export async function getBusinessCostTotals(year: number): Promise<{ cogs: number; overhead: number }> {
+  const teamId = await getUserTeamId()
+  const pe = schema.period_expenses
+  const bp = schema.budget_periods
+  const bills = schema.bill_payments
+  const start = `${year}-01-01`
+  const end = `${year + 1}-01-01`
+  const rows = await db
+    .select({
+      cost_type: pe.cost_type,
+      total: sql<string>`coalesce(sum(coalesce(${pe.amount_override}, ${pe.default_amount})), 0)`,
+    })
+    .from(pe)
+    .innerJoin(bp, eq(bp.id, pe.period_id))
+    .where(and(
+      eq(pe.team_id, teamId),
+      sql`${pe.cost_type} is not null`,
+      sql`(${pe.paid} or ${pe.cleared} or ${pe.is_complete})`,
+      sql`case when ${bp.kind} = 'event'
+            then ${bp.created_at} >= ${start}::date and ${bp.created_at} < ${end}::date
+            else ${bp.period_month} >= ${start}::date and ${bp.period_month} < ${end}::date end`,
+      sql`not exists (select 1 from ${bills} where ${bills.expense_id} = ${pe.id} and ${bills.source_expense_id} is not null)`,
+    ))
+    .groupBy(pe.cost_type)
+  const out = { cogs: 0, overhead: 0 }
+  for (const r of rows) if (r.cost_type === 'cogs' || r.cost_type === 'overhead') out[r.cost_type] = Math.round(Number(r.total) * 100) / 100
+  return out
 }

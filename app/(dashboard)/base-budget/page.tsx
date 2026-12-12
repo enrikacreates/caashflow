@@ -1,16 +1,18 @@
-import { getBaseBudgetItems, getArchivedBaseItems } from '@/app/actions/base-budget'
+import { getBaseBudgetItems, getArchivedBaseItems, getBusinessCostTotals } from '@/app/actions/base-budget'
 import { getAccounts, getPriorityCategories, getSettings } from '@/app/actions/settings'
 import { calculateMonthlyEquivalent } from '@/lib/calculations'
 import { formatCurrency } from '@/lib/utils'
 import BaseBudgetClient from '@/components/base-budget/BaseBudgetClient'
 
 export default async function BaseBudgetPage() {
-  const [items, archivedItems, accounts, categories, settings] = await Promise.all([
+  const year = new Date().getFullYear()
+  const [items, archivedItems, accounts, categories, settings, business] = await Promise.all([
     getBaseBudgetItems(),
     getArchivedBaseItems(),
     getAccounts(),
     getPriorityCategories(),
     getSettings(),
+    getBusinessCostTotals(year),
   ])
 
   const normalizedMonthlyTotal = calculateMonthlyEquivalent(items)
@@ -41,6 +43,12 @@ export default async function BaseBudgetPage() {
           <p className="text-caption text-text-muted">
             {goal !== null ? `of ${formatCurrency(goal)} goal` : 'monthly equivalent'}
           </p>
+          {(business.cogs > 0 || business.overhead > 0) && (
+            <p className="text-[12px] text-text-muted mt-2" title="COGS and Overhead paid in this year's budgets, for tax time">
+              {year}: COGS <span className="font-bold text-text-heading">{formatCurrency(business.cogs)}</span>
+              {' · '}Overhead <span className="font-bold text-text-heading">{formatCurrency(business.overhead)}</span>
+            </p>
+          )}
         </div>
       </div>
 

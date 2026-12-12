@@ -47,7 +47,7 @@ import { smallConfetti, bigConfetti } from '@/lib/confetti'
 import { notifyError, notifyUndo } from '@/lib/toast'
 import { formatCurrency, formatDate, getOwedAmount, getPriorityPill, linkHref } from '@/lib/utils'
 import BudgetSummaryBar from '@/components/dashboard/BudgetSummaryBar'
-import { calculateDeductions, getDeductionBases, isGrossBasis, basisKey, DEDUCTION_KEYS, calculatePayNowTotal, calculateAccountTransferDetail, getDeductionAccountAllocations, getBudgetedAmount, isFullyPaid, calculatePeriodPaymentSummary, getSpentSoFar } from '@/lib/calculations'
+import { calculateDeductions, getDeductionBases, isGrossBasis, basisKey, DEDUCTION_KEYS, calculatePayNowTotal, calculateAccountTransferDetail, getDeductionAccountAllocations, getBudgetedAmount, isFullyPaid, calculatePeriodPaymentSummary, getSpentSoFar, cogsForSession } from '@/lib/calculations'
 import type { DeductionMode } from '@/lib/calculations'
 import SavingsAllocationSection from '@/components/period-detail/SavingsAllocationSection'
 import PeriodRequestsPanel from '@/components/period-detail/PeriodRequestsPanel'
@@ -61,6 +61,7 @@ import MathInput from '@/components/ui/MathInput'
 import { hasCents, roundUpToDollar } from '@/lib/math-input'
 import RecentActivity from '@/components/period-detail/RecentActivity'
 import AddMonthlyBillPicker from '@/components/period-detail/AddMonthlyBillPicker'
+import { CostTypePill } from '@/components/ui/CostTypePicker'
 import { expenseLabel } from '@/lib/annual'
 import type { EarlierBill, LinkedInvoiceRow } from '@/lib/sessions'
 import type {
@@ -442,7 +443,8 @@ export default function PeriodDetailClient({
     settings,
     overridesLocal,
     getDeductionBases(incomeItems),
-    offTopAdjustment
+    offTopAdjustment,
+    cogsForSession(optExpenses, session.id)
   )
   // Every budget shows deductions, events included (event income still starts
   // with deductions skipped, so the card reads $0 until some income takes them)
@@ -1709,8 +1711,8 @@ export default function PeriodDetailClient({
                 )}
               </div>
               {isOpen('deductions') && (<>
-              {/* Profit First order: gross → fees → taxes (top) → net, what the Net percentages come out of */}
-              {(deductions.offTopDeductions > 0 || offTopAdjustment !== 0) && (
+              {/* Profit First order: gross → fees → gross deductions → COGS → net, what the Net percentages come out of */}
+              {(deductions.offTopDeductions > 0 || offTopAdjustment !== 0 || deductions.cogs > 0) && (
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-4 text-caption text-text-muted">
                   <span>Gross <span className="font-bold text-text-heading">{formatCurrency(sessionIncome)}</span></span>
                   {offTopAdjustment !== 0 && (<>
@@ -1720,6 +1722,10 @@ export default function PeriodDetailClient({
                   {deductions.offTopDeductions > 0 && (<>
                     <span aria-hidden>−</span>
                     <span>off the top <span className="font-bold text-text-heading">{formatCurrency(deductions.offTopDeductions)}</span></span>
+                  </>)}
+                  {deductions.cogs > 0 && (<>
+                    <span aria-hidden>−</span>
+                    <span title="COGS bills funded from this session">COGS <span className="font-bold text-text-heading">{formatCurrency(deductions.cogs)}</span></span>
                   </>)}
                   <span aria-hidden>=</span>
                   <span>Net <span className="font-bold text-text-heading">{formatCurrency(deductions.net)}</span></span>
@@ -2998,6 +3004,7 @@ function ExpenseRow({
                 PAY →
               </a>
             )}
+            <CostTypePill costType={expense.cost_type} />
           </span>
           {onCoverClick && expense.base_item_id && (
             <button

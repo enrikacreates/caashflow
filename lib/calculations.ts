@@ -73,7 +73,7 @@ export function getDeductionBases(
 }
 
 /** Deductions that come off the top (after fees, before the rest) unless toggled otherwise. */
-export const GROSS_BY_DEFAULT: readonly DeductionKey[] = ['tax']
+export const GROSS_BY_DEFAULT: readonly DeductionKey[] = []
 
 /** Override key holding a deduction's basis: 1 = gross (off the top), 0 = net. */
 export const basisKey = (key: DeductionKey) => `${key}_gross` as keyof DeductionOverrides
@@ -98,8 +98,9 @@ export function isGrossBasis(key: DeductionKey, overrides?: DeductionOverrides |
  *      comes out of gross first. What's left is "after fees".
  *   2. Off the top: top-basis deductions (tax by default) are taken from after fees.
  *      What's left is net.
- *   3. Net-basis deductions (tithe, savings, profit, giving by default) are taken
- *      from net.
+ *   3. COGS bills funded from this session come out next (`cogs`).
+ *   4. Net-basis deductions (everything by default, tax included) are taken
+ *      from what's left. COGS isn't a deduction: it stays a bill paid from To Budget.
  * Each income item's base (skip_deductions) is scaled down by the same ratio.
  */
 export function calculateDeductions(
@@ -107,7 +108,8 @@ export function calculateDeductions(
   settings: Settings,
   overrides?: DeductionOverrides | null,
   bases?: Partial<Record<DeductionKey, number>>,
-  offTopAdjustment = 0
+  offTopAdjustment = 0,
+  cogs = 0
 ) {
   const grossBase = (key: DeductionKey) => bases?.[key] ?? income
   const resolve = (key: DeductionKey, base: number) =>
@@ -119,7 +121,10 @@ export function calculateDeductions(
   for (const key of DEDUCTION_KEYS) if (isGrossBasis(key, overrides, settings)) gross[key] = resolve(key, grossBase(key) * feeRatio)
   const offTopDeductions = Object.values(gross).reduce((s, d) => s + (d?.amount ?? 0), 0)
 
-  const net = afterFees - offTopDeductions
+  // COGS (a client project's direct costs) comes out after gross deductions and
+  // before net ones, so it lowers whatever is set to net (tax by default).
+  const cogsOut = Math.max(0, cogs)
+  const net = afterFees - offTopDeductions - cogsOut
   const ratio = income > 0 ? Math.max(0, net) / income : 0
   const all = {} as Record<DeductionKey, EffectiveDeduction>
   for (const key of DEDUCTION_KEYS) all[key] = gross[key] ?? resolve(key, grossBase(key) * ratio)
@@ -150,6 +155,8 @@ export function calculateDeductions(
     net,
     offTopAdjustment,
     offTopDeductions,
+    /** COGS taken out before net deductions (still paid from To Budget as a bill) */
+    cogs: cogsOut,
     incomeAfterDeductions: income + offTopAdjustment - total,
     percentages: {
       titheP: titheD.percentage,
@@ -345,4 +352,21 @@ export function getNext6Months(): string[] {
     months.push(`${year}-${month}`)
   }
   return months
+}
+
+/**
+ * COGS funded from a session: whole lines funded from it, plus split installments
+ * funded from it. Paid-outside lines don't count (no session money involved).
+ */
+export function cogsForSession(expenses: PeriodExpense[], sessionId: string): number {
+  let total = 0
+  for (const e of expenses) {
+    if (e.cost_type !== 'cogs' || e.paid_outside) continue
+    if (e.is_split) {
+      for (const p of e.payments ?? []) if (p.session_id === sessionId) total += Number(p.amount) || 0
+    } else if (e.session_id === sessionId) {
+      total += getOwedAmount(e)
+    }
+  }
+  return Math.round(total * 100) / 100
 }

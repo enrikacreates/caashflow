@@ -1,4 +1,4 @@
-import { calculateDeductions, getDeductionBases } from './calculations'
+import { calculateDeductions, cogsForSession, getDeductionBases } from './calculations'
 import type {
   BudgetSession,
   DeductionKey,
@@ -57,6 +57,8 @@ export function summarizeSession(
     manualIncome: PeriodManualIncome[]
     linkedInvoices: LinkedInvoiceRow[]
     adjustments: PeriodAdjustment[]
+    /** For COGS: bills funded from this session that are flagged COGS */
+    expenses?: PeriodExpense[]
   },
   settings: Settings
 ) {
@@ -64,7 +66,8 @@ export function summarizeSession(
   const income = items.reduce((s, i) => s + i.amount, 0)
   const own = data.adjustments.filter((a) => a.session_id === session.id)
   const offTop = own.filter((a) => a.off_top).reduce((s, a) => s + (a.amount || 0), 0)
-  const deductions = calculateDeductions(income, settings, session.deduction_overrides, getDeductionBases(items), offTop)
+  const cogs = data.expenses ? cogsForSession(data.expenses, session.id) : 0
+  const deductions = calculateDeductions(income, settings, session.deduction_overrides, getDeductionBases(items), offTop, cogs)
   const adjustment = own.reduce((s, a) => s + (a.amount || 0), 0)
   // incomeAfterDeductions already carries the off-the-top adjustments
   return { income, deductions, adjustment, toBudget: deductions.incomeAfterDeductions + (adjustment - offTop) }

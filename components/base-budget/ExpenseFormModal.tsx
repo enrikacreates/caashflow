@@ -4,10 +4,11 @@ import { useState, useTransition } from 'react'
 import { archiveBaseItem, createBaseBudgetItem, createBaseItemFromExpense, updateBaseBudgetItem } from '@/app/actions/base-budget'
 import { localToday } from '@/lib/sessions'
 import { notifyError } from '@/lib/toast'
-import type { BaseBudgetItem, Account, PriorityCategoryRecord } from '@/lib/types'
+import type { BaseBudgetItem, Account, PriorityCategoryRecord, CostType } from '@/lib/types'
 import { FREQUENCIES } from '@/lib/types'
 import { DEFAULT_ANNUAL_NOTICE_MONTHS, monthsUntilDue } from '@/lib/annual'
 import { formatCurrency } from '@/lib/utils'
+import CostTypePicker from '@/components/ui/CostTypePicker'
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const NOTICE_CHOICES = [1, 2, 3, 4, 6]
@@ -39,6 +40,7 @@ export default function ExpenseFormModal({
   // Defaults come from the bill being edited, else the prefill
   const d: Partial<BaseBudgetItem> | null = editItem ?? prefill ?? null
   const [isPending, startTransition] = useTransition()
+  const [costType, setCostType] = useState<CostType | null>(d?.cost_type ?? null)
   const [tags, setTags] = useState<string[]>(d?.tags ?? [])
   const [newTag, setNewTag] = useState('')
   const [frequency, setFrequency] = useState<string>(d?.frequency || 'Monthly')
@@ -225,6 +227,8 @@ export default function ExpenseFormModal({
               className="w-5 h-5 accent-primary-teal" />
             <label htmlFor="auto_pay" className="text-caption font-medium text-text-heading">Auto Pay</label>
           </div>
+
+          <CostTypePicker name="cost_type" value={costType} onChange={setCostType} />
 
           <div className="flex items-start gap-3">
             <input type="checkbox" name="track_spending" id="track_spending" defaultChecked={d?.track_spending || false}

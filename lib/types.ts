@@ -64,6 +64,8 @@ export interface BaseBudgetItem {
   debt_id: string | null
   savings_goal_id: string | null
   track_spending: boolean
+  /** Business cost: 'cogs' comes out before net deductions; 'overhead' is a tag. null = household */
+  cost_type?: CostType | null
   // Annual bills: month it's due (1-12), months of notice (null = the default), and
   // how many months to split it over, ending in the due month (null = pay in full)
   due_month: number | null
@@ -136,6 +138,8 @@ export interface PeriodExpense {
   is_complete: boolean
   is_overdue: boolean
   track_spending: boolean
+  /** Business cost: 'cogs' comes out before net deductions; 'overhead' is a tag. null = household */
+  cost_type?: CostType | null
   amount_override: number | null
   override_notes: string | null
   paid_amount: number
@@ -438,6 +442,8 @@ export interface UserProfile {
 export type Frequency = 'Monthly' | 'Weekly' | 'Annually' | 'One-Time'
 export type PeriodStatus = 'active' | 'complete'
 export type PeriodKind = 'monthly' | 'event'
+
+export type CostType = 'cogs' | 'overhead'
 export type InvoiceStatus = 'projected' | 'sent' | 'received'
 export type RequestStatus = 'requested' | 'approved' | 'purchased' | 'obtained'
 

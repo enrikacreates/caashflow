@@ -1,5 +1,6 @@
 'use client'
 
+import { CostTypePill } from '@/components/ui/CostTypePicker'
 import { useOptimistic, useState, useTransition, useEffect } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { localToday } from '@/lib/sessions'
@@ -264,6 +265,7 @@ export default function BaseBudgetClient({ items, archivedItems, accounts, categ
                         <span className="text-caption font-medium text-text-heading underline decoration-dotted decoration-text-muted underline-offset-4">
                           {item.name}
                         </span>
+                        <CostTypePill costType={item.cost_type} />
                         {linkHref(item.pay_url) && (
                           <a
                             href={linkHref(item.pay_url)!}

@@ -11,7 +11,8 @@ import { formatCurrency } from '@/lib/utils'
 import { getBudgetedAmount, getSpentSoFar } from '@/lib/calculations'
 import MathInput from '@/components/ui/MathInput'
 import { evalMath } from '@/lib/math-input'
-import type { BillPayment, PeriodExpense, PeriodExpenseTransfer, Account, PriorityCategoryRecord } from '@/lib/types'
+import type { BillPayment, PeriodExpense, PeriodExpenseTransfer, Account, PriorityCategoryRecord, CostType } from '@/lib/types'
+import CostTypePicker from '@/components/ui/CostTypePicker'
 
 const round2 = (n: number) => Math.round(n * 100) / 100
 
@@ -44,6 +45,7 @@ export default function PeriodExpenseEditModal({
   const isSplitPart = !!expense.annual_parts
   const [alsoMaster, setAlsoMaster] = useState(quick && !isSplitPart)
   const [trackSpending, setTrackSpending] = useState(expense.track_spending)
+  const [costType, setCostType] = useState<CostType | null>(expense.cost_type ?? null)
   // Local amount state so the MathInput can hold an unresolved expression mid-typing.
   // Submit re-evaluates from `amountRaw` to catch un-blurred edits like "5*3".
   const [amount, setAmount] = useState<number>(expense.default_amount || 0)
@@ -151,6 +153,7 @@ export default function PeriodExpenseEditModal({
       pay_url: ((fd.get('pay_url') as string) || '').trim() || null,
       notes: ((fd.get('notes') as string) || '').trim() || null,
       track_spending: trackSpending,
+      cost_type: costType,
     }
     // Close now and show the edits on the row; the server saves in the background
     onClose()
@@ -363,6 +366,8 @@ export default function PeriodExpenseEditModal({
               <button type="button" onClick={() => setMarkingPaid(true)} className="bg-bg-white shadow-card rounded-full px-4 py-2 text-caption font-semibold text-text-heading shrink-0">Mark paid</button>
             </div>
           )}
+
+          <CostTypePicker value={costType} onChange={setCostType} />
 
           {/* Track spending — turns this line into a draw-down category (log spends, attach receipts) */}
           <label className="flex items-start gap-2.5 bg-surface-beige rounded-sm p-3 cursor-pointer">

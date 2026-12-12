@@ -81,7 +81,7 @@ export default function MonthOverview({
 
   // ─── Per-session rows ─────────────────────────────────────
   const rows = sessions.map((s) => {
-    const summary = summarizeSession(s, { manualIncome, linkedInvoices, adjustments }, settings)
+    const summary = summarizeSession(s, { manualIncome, linkedInvoices, adjustments, expenses }, settings)
     const funded = expensesForSession(rollup, s.id, false)
     const committed = calculatePayNowTotal(funded) + funded.reduce((sum, e) => (e.is_complete ? sum + owedOf(e) : sum), 0)
     return { session: s, ...summary, committed, left: summary.toBudget - committed }

@@ -23,7 +23,7 @@ export const settings = pgTable("settings", {
 	tax_account: text(),
 	profit_account: text(),
 	fun_money_account: text(),
-	deduction_top: text().array().default(["tax"]),
+	deduction_top: text().array().default([]),
 	income_month_answers: jsonb().default({}).notNull(),
 	house_rules_seeded: boolean().default(false).notNull(),
 }, (table) => [
@@ -230,6 +230,7 @@ export const base_budget_items = pgTable("base_budget_items", {
 	remind_months: smallint(),
 	split_months: smallint(),
 	archived_at: timestamp({ withTimezone: true, mode: 'string' }),
+	cost_type: text(),
 }, (table) => [
 	index("idx_caashflow_base_budget_items_team").using("btree", table.team_id.asc().nullsLast().op("uuid_ops")),
 	foreignKey({
@@ -783,6 +784,7 @@ export const period_expenses = pgTable("period_expenses", {
 	paid_outside: boolean().default(false).notNull(),
 	covers_expense_id: uuid(),
 	cover_skip: boolean().default(false).notNull(),
+	cost_type: text(),
 	annual_part: smallint(),
 	annual_parts: smallint(),
 	urgent: boolean().default(false).notNull(),

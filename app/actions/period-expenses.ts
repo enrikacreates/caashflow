@@ -245,6 +245,7 @@ export async function updatePeriodExpenseDetails(
     pay_url: string | null
     notes: string | null
     track_spending: boolean
+    cost_type?: 'cogs' | 'overhead' | null
   },
   alsoMasterBaseItemId?: string | null
 ) {
@@ -1972,6 +1973,7 @@ export async function addBaselineToEvent(periodId: string, baseItemId: string, c
     debt_id: item.debt_id ?? null,
     savings_goal_id: item.savings_goal_id ?? null,
     track_spending: item.track_spending ?? false,
+    cost_type: item.cost_type ?? null,
     pay_now: false,
     transferred: false,
     paid: false,
