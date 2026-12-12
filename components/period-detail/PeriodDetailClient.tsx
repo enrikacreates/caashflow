@@ -227,7 +227,14 @@ export default function PeriodDetailClient({
   // Event focus mode: hide the inherited baseline Expenses table by default. Click
   // the eye to reveal it (useful when an event was converted from a monthly budget
   // and you still want occasional access to the baseline bills).
-  const [showBaselineExpenses, setShowBaselineExpenses] = useState(period.kind !== 'event')
+  // Events hide inherited monthly bills, unless one is in use: added with
+  // "Add a monthly bill", checked Pay, funded or paid. Then they open on load.
+  const [showBaselineExpenses, setShowBaselineExpenses] = useState(
+    period.kind !== 'event' ||
+      expenses.some((e) => e.base_item_id !== null && (
+        !!e.covers_expense_id || !!e.cover_skip || e.pay_now || e.paid || e.cleared || !!e.session_id
+      ))
+  )
   const [addBill, setAddBill] = useState<{ focus: string | null } | null>(null)
   const isOpen = (k: string) => !collapsed[k]
   const toggleSection = (k: string) => setCollapsed((c) => ({ ...c, [k]: !c[k] }))
