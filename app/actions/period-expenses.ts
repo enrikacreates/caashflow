@@ -1,6 +1,6 @@
 'use server'
 
-import { and, asc, count, desc, eq, getTableColumns, inArray, isNull, ne } from 'drizzle-orm'
+import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull, ne } from 'drizzle-orm'
 import { db, schema } from '@/lib/db'
 import { getWritableTeamId } from '@/lib/session'
 import { syncEventCover, uncoverEventLines } from '@/lib/event-cover'
@@ -1846,6 +1846,8 @@ export type BaselinePick = {
   frequency: string | null
   /** This event's line for the bill, when already added */
   line_id: string | null
+  /** That line is funded, paid or settled (removing it reopens the monthly bill it paid) */
+  line_paid: boolean
   /** The monthly line the event line pays; null with cover_skip = event only */
   covers_expense_id: string | null
   cover_skip: boolean
@@ -1868,7 +1870,7 @@ export async function getBaselineForEvent(periodId: string): Promise<BaselinePic
       .where(and(eq(baseItems.team_id, teamId), isNull(baseItems.archived_at)))
       .orderBy(asc(baseItems.sort_order)),
     db
-      .select({ id: pe.id, base_item_id: pe.base_item_id, covers_expense_id: pe.covers_expense_id, cover_skip: pe.cover_skip })
+      .select({ id: pe.id, base_item_id: pe.base_item_id, covers_expense_id: pe.covers_expense_id, cover_skip: pe.cover_skip, paid: pe.paid, cleared: pe.cleared, is_complete: pe.is_complete })
       .from(pe)
       .where(and(eq(pe.team_id, teamId), eq(pe.period_id, periodId))),
     db
@@ -1905,11 +1907,34 @@ export async function getBaselineForEvent(periodId: string): Promise<BaselinePic
       ...i,
       default_amount: Number(i.default_amount) || 0,
       line_id: line?.id ?? null,
+      line_paid: !!line && (line.paid || line.cleared || line.is_complete),
       covers_expense_id: line?.covers_expense_id ?? null,
       cover_skip: line?.cover_skip ?? false,
       months: monthsByBase.get(i.id) ?? [],
     }
   })
+}
+
+/**
+ * Take a monthly bill back out of an event budget. If it had paid a month's bill,
+ * that bill reopens in its monthly budget first.
+ */
+export async function removeBillFromEvent(periodId: string, lineId: string) {
+  const teamId = await getWritableTeamId()
+  const [line] = await db
+    .select({ id: pe.id })
+    .from(pe)
+    .innerJoin(periods, eq(periods.id, pe.period_id))
+    .where(and(
+      eq(pe.id, lineId), eq(pe.team_id, teamId), eq(pe.period_id, periodId),
+      eq(periods.kind, 'event'), isNotNull(pe.base_item_id),
+    ))
+  if (!line) throw new Error('That bill is not in this event')
+  await uncoverEventLines(teamId, [lineId])
+  await db.delete(pe).where(and(eq(pe.id, lineId), eq(pe.team_id, teamId)))
+  revalidatePath(`/periods/${periodId}`)
+  revalidatePath('/periods')
+  revalidatePath('/')
 }
 
 /** The monthly line an event line may pay: same team and bill, in a monthly budget. */

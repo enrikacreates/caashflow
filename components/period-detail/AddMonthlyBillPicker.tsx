@@ -2,9 +2,9 @@
 
 import { useEffect, useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
-import { Check, ChevronDown, Plus, Search } from 'lucide-react'
-import { addBaselineToEvent, getBaselineForEvent, setEventLineCover, type BaselinePick } from '@/app/actions/period-expenses'
-import { notifyError } from '@/lib/toast'
+import { Check, ChevronDown, Plus, Search, Trash2 } from 'lucide-react'
+import { addBaselineToEvent, getBaselineForEvent, removeBillFromEvent, setEventLineCover, type BaselinePick } from '@/app/actions/period-expenses'
+import { notifyError, notifyUndo } from '@/lib/toast'
 import { formatCurrency } from '@/lib/utils'
 
 const MONTHS_SHOWN = 4
@@ -54,6 +54,38 @@ export default function AddMonthlyBillPicker({
         setItems(await getBaselineForEvent(periodId))
         setOpenId(null)
         router.refresh()
+      } catch {
+        notifyError()
+      } finally {
+        setBusyId(null)
+      }
+    })
+  }
+
+  // A paid bill takes a second tap to remove, since its month's bill reopens
+  const [confirmId, setConfirmId] = useState<string | null>(null)
+  const remove = (item: BaselinePick) => {
+    if (busyId || !item.line_id) return
+    if (item.line_paid && confirmId !== item.id) { setConfirmId(item.id); return }
+    setConfirmId(null)
+    setBusyId(item.id)
+    const lineId = item.line_id
+    const cover = item.covers_expense_id
+    startTransition(async () => {
+      try {
+        await removeBillFromEvent(periodId, lineId)
+        setItems(await getBaselineForEvent(periodId))
+        setOpenId(null)
+        router.refresh()
+        // Unpaid bills come straight back with the same month; a paid one would lose its payment
+        if (!item.line_paid) {
+          notifyUndo(`Removed ${item.name}.`, async () => {
+            try {
+              await addBaselineToEvent(periodId, item.id, cover)
+              router.refresh()
+            } catch { notifyError() }
+          })
+        }
       } catch {
         notifyError()
       } finally {
@@ -160,6 +192,19 @@ export default function AddMonthlyBillPicker({
                       </div>
                       {months.length === 0 && (
                         <p className="text-[12px] text-text-muted mt-2">No open monthly budget has this bill.</p>
+                      )}
+                      {added && (
+                        <button
+                          type="button"
+                          onClick={() => remove(item)}
+                          disabled={busyId !== null}
+                          className="mt-3 inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-semibold text-warning hover:bg-warning/10 transition-colors disabled:opacity-50"
+                        >
+                          <Trash2 size={13} aria-hidden="true" />
+                          {confirmId === item.id
+                            ? `Tap again to remove. ${item.covers_expense_id ? `${coverLabel(item).replace('For ', '')}'s bill reopens.` : 'Its payment is removed.'}`
+                            : 'Remove from this event'}
+                        </button>
                       )}
                     </div>
                   )}
