@@ -47,7 +47,7 @@ import { smallConfetti, bigConfetti } from '@/lib/confetti'
 import { notifyError, notifyUndo } from '@/lib/toast'
 import { formatCurrency, formatDate, getOwedAmount, getPriorityPill, linkHref } from '@/lib/utils'
 import BudgetSummaryBar from '@/components/dashboard/BudgetSummaryBar'
-import { calculateDeductions, getDeductionBases, isGrossBasis, basisKey, DEDUCTION_KEYS, calculatePayNowTotal, calculateAccountTransferDetail, getDeductionAccountAllocations, getBudgetedAmount, isFullyPaid, calculatePeriodPaymentSummary, getSpentSoFar, businessCostsForSession } from '@/lib/calculations'
+import { calculateDeductions, getDeductionBases, isGrossBasis, basisKey, DEDUCTION_KEYS, calculatePayNowTotal, calculateAccountTransferDetail, getDeductionAccountAllocations, getBudgetedAmount, isFullyPaid, calculatePeriodPaymentSummary, getSpentSoFar, businessCostsForSession, rollupForPeriod, isEventBillInUse } from '@/lib/calculations'
 import type { DeductionMode } from '@/lib/calculations'
 import SavingsAllocationSection from '@/components/period-detail/SavingsAllocationSection'
 import PeriodRequestsPanel from '@/components/period-detail/PeriodRequestsPanel'
@@ -230,10 +230,7 @@ export default function PeriodDetailClient({
   // Events hide inherited monthly bills, unless one is in use: added with
   // "Add a monthly bill", checked Pay, funded or paid. Then they open on load.
   const [showBaselineExpenses, setShowBaselineExpenses] = useState(
-    period.kind !== 'event' ||
-      expenses.some((e) => e.base_item_id !== null && (
-        !!e.covers_expense_id || !!e.cover_skip || e.pay_now || e.paid || e.cleared || !!e.session_id
-      ))
+    period.kind !== 'event' || expenses.some(isEventBillInUse)
   )
   const [addBill, setAddBill] = useState<{ focus: string | null } | null>(null)
   const isOpen = (k: string) => !collapsed[k]
@@ -458,13 +455,10 @@ export default function PeriodDetailClient({
   // Every budget shows deductions, events included (event income still starts
   // with deductions skipped, so the card reads $0 until some income takes them)
   const showDeductions = true
-  // For event budgets, the top-level summary cards ignore inherited baseline
-  // bills — they're cluttering noise from the budget's earlier monthly life.
-  // The Expenses section's own table-level totals stay accurate to whatever
-  // is rendered when the user toggles baseline visibility on.
-  const rollupExpenses = period.kind === 'event'
-    ? optExpenses.filter((e) => e.base_item_id === null)
-    : optExpenses
+  // Event budgets count their own lines plus monthly bills in use (added with
+  // Add a monthly bill, or checked Pay/funded/paid). Untouched inherited bills
+  // from the budget's earlier monthly life stay out.
+  const rollupExpenses = rollupForPeriod(period.kind, optExpenses)
   const payNowTotal = calculatePayNowTotal(rollupExpenses)
   const deductionAccountAllocations = getDeductionAccountAllocations(deductions, settings)
   const accountTransfers = calculateAccountTransferDetail(optExpenses, deductionAccountAllocations)

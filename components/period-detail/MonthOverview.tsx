@@ -5,7 +5,7 @@ import PeriodExpenseEditModal from '@/components/period-detail/PeriodExpenseEdit
 import { completePeriod, reopenPeriod } from '@/app/actions/periods'
 import { notifyError } from '@/lib/toast'
 import { formatCurrency, getOwedAmount } from '@/lib/utils'
-import { calculatePayNowTotal } from '@/lib/calculations'
+import { calculatePayNowTotal, rollupForPeriod } from '@/lib/calculations'
 import { expensesForSession, sessionLabel, summarizeSession } from '@/lib/sessions'
 import { expenseLabel } from '@/lib/annual'
 import type { LinkedInvoiceRow } from '@/lib/sessions'
@@ -74,8 +74,8 @@ export default function MonthOverview({
       'remove' in u ? state.filter((e) => e.id !== u.id) : state.map((e) => (e.id === u.id ? { ...e, ...u.patch } : e))
   )
   const [editing, setEditing] = useState<PeriodExpense | null>(null)
-  // Event budgets roll up only their own one-time lines, matching the session tabs
-  const rollup = period.kind === 'event' ? expenses.filter((e) => e.base_item_id === null) : expenses
+  // Event budgets roll up their own lines plus monthly bills in use, matching the session tabs
+  const rollup = rollupForPeriod(period.kind, expenses)
 
   const labelById = new Map(sessions.map((s) => [s.id, sessionLabel(s)]))
 

@@ -387,3 +387,19 @@ export function businessCostsForSession(
     overhead: (settings.business_mode ?? 'lean') === 'lean' ? round(totals.overhead) : 0,
   }
 }
+
+/**
+ * An event's monthly (baseline) bill is "in use" once it was added with Add a monthly
+ * bill, or is checked Pay, funded, paid or settled. Untouched bills an event inherited
+ * from its monthly days stay out of its totals and stay collapsed.
+ */
+export function isEventBillInUse(e: PeriodExpense): boolean {
+  return e.base_item_id !== null && (
+    !!e.covers_expense_id || !!e.cover_skip || e.pay_now || e.paid || e.cleared || e.is_complete || !!e.session_id
+  )
+}
+
+/** What an event budget's totals count: its own lines plus monthly bills in use. Monthly budgets count everything. */
+export function rollupForPeriod(kind: string | null | undefined, expenses: PeriodExpense[]): PeriodExpense[] {
+  return kind === 'event' ? expenses.filter((e) => e.base_item_id === null || isEventBillInUse(e)) : expenses
+}
