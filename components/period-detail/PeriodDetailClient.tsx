@@ -227,7 +227,7 @@ export default function PeriodDetailClient({
   // the eye to reveal it (useful when an event was converted from a monthly budget
   // and you still want occasional access to the baseline bills).
   const [showBaselineExpenses, setShowBaselineExpenses] = useState(period.kind !== 'event')
-  const [addBillOpen, setAddBillOpen] = useState(false)
+  const [addBill, setAddBill] = useState<{ focus: string | null } | null>(null)
   const isOpen = (k: string) => !collapsed[k]
   const toggleSection = (k: string) => setCollapsed((c) => ({ ...c, [k]: !c[k] }))
   const allCollapsed = SECTION_KEYS.every((k) => collapsed[k])
@@ -2048,7 +2048,7 @@ export default function PeriodDetailClient({
           {period.kind === 'event' && !isLocked && isOpen('expenses') && (
             <button
               type="button"
-              onClick={() => setAddBillOpen(true)}
+              onClick={() => setAddBill({ focus: null })}
               className="order-last sm:order-none inline-flex items-center gap-1 rounded-full bg-bg-white shadow-card px-3.5 py-2 text-[12px] font-semibold text-primary hover:bg-surface-beige/60 transition-colors"
             >
               <Plus size={13} aria-hidden="true" /> Add a monthly bill
@@ -2188,6 +2188,7 @@ export default function PeriodDetailClient({
                   <ExpenseRow
                     key={expense.id}
                     expense={expense}
+                    onCoverClick={period.kind === 'event' && !isLocked ? (e) => setAddBill({ focus: e.base_item_id }) : undefined}
                     onGripDown={canReorder ? (ev) => startRowDrag(ev, expense, baselineExpenses, expensesBoxRef.current) : undefined}
                     isDragging={draggingId === expense.id}
                     isLocked={isLocked}
@@ -2447,10 +2448,11 @@ export default function PeriodDetailClient({
         />
       )}
 
-      {addBillOpen && (
+      {addBill && (
         <AddMonthlyBillPicker
           periodId={period.id}
-          onClose={() => { setAddBillOpen(false); setShowBaselineExpenses(true) }}
+          focusBaseItemId={addBill.focus}
+          onClose={() => { setAddBill(null); setShowBaselineExpenses(true) }}
         />
       )}
 
@@ -2802,6 +2804,7 @@ function SpendLedger({
 // ─── Expense Row Component ───────────────────────────────────────
 function ExpenseRow({
   expense,
+  onCoverClick,
   onGripDown,
   isDragging,
   isLocked,
@@ -2830,6 +2833,8 @@ function ExpenseRow({
   categoryColorMap,
 }: {
   expense: PeriodExpense
+  /** Event budgets: tap the "For Nov 2026" tag to choose which monthly bill this pays */
+  onCoverClick?: (e: PeriodExpense) => void
   onGripDown?: (e: React.PointerEvent) => void
   isDragging?: boolean
   isLocked: boolean
@@ -2994,6 +2999,22 @@ function ExpenseRow({
               </a>
             )}
           </span>
+          {onCoverClick && expense.base_item_id && (
+            <button
+              type="button"
+              onClick={() => onCoverClick(expense)}
+              title="Which month's bill this pays"
+              className={`block mt-1 whitespace-nowrap text-[10px] font-semibold rounded-full px-2 py-0.5 transition-colors ${
+                expense.covers_expense_id
+                  ? 'bg-primary-teal/15 text-primary-teal'
+                  : 'bg-surface-beige text-text-muted hover:text-text-heading'
+              }`}
+            >
+              {expense.covers_expense_id
+                ? `For ${expense.cover_period_name ?? 'a monthly bill'}`
+                : expense.cover_skip ? 'Event only' : 'Which month?'}
+            </button>
+          )}
         </td>
 
         {/* Amount — editable while funding; locks to a spent/left readout once funded (paid mode) */}

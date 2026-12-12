@@ -147,6 +147,11 @@ export interface PeriodExpense {
   session_id: string | null
   // Paid without budgeted income behind it (see BillPayment); budget math skips these
   paid_outside: boolean
+  /** Event lines only: the monthly bill line this pays, or cover_skip for "event only" */
+  covers_expense_id?: string | null
+  cover_skip?: boolean
+  /** Event lines only: name of the monthly budget covers_expense_id sits in */
+  cover_period_name?: string | null
   // !! priority: pinned to the top of this month's budget until the line is settled
   urgent: boolean
   // Which part of a split annual bill this line is (null otherwise)

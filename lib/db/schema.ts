@@ -781,6 +781,8 @@ export const period_expenses = pgTable("period_expenses", {
 	track_spending: boolean().default(false).notNull(),
 	session_id: uuid(),
 	paid_outside: boolean().default(false).notNull(),
+	covers_expense_id: uuid(),
+	cover_skip: boolean().default(false).notNull(),
 	annual_part: smallint(),
 	annual_parts: smallint(),
 	urgent: boolean().default(false).notNull(),

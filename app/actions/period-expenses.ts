@@ -1,6 +1,6 @@
 'use server'
 
-import { and, asc, count, desc, eq, getTableColumns, inArray, isNull } from 'drizzle-orm'
+import { and, asc, count, desc, eq, getTableColumns, inArray, isNull, ne } from 'drizzle-orm'
 import { db, schema } from '@/lib/db'
 import { getWritableTeamId } from '@/lib/session'
 import { syncEventCover, uncoverEventLines } from '@/lib/event-cover'
@@ -1836,41 +1836,97 @@ export async function reorderPeriodLines(periodId: string, ids: string[]) {
 
 /* ─── Monthly bills inside an event budget ─────────────────────────── */
 
+export type BaselineMonth = { expense_id: string; period_name: string; open: boolean }
+
 export type BaselinePick = {
   id: string
   name: string
   default_amount: number
   frequency: string | null
-  priority_category: string | null
-  added: boolean
+  /** This event's line for the bill, when already added */
+  line_id: string | null
+  /** The monthly line the event line pays; null with cover_skip = event only */
+  covers_expense_id: string | null
+  cover_skip: boolean
+  /** Monthly budgets (not complete) that have this bill, newest first */
+  months: BaselineMonth[]
 }
 
-/** Baseline bills to pick from in an event budget, flagged when already added there. */
+/** Baseline bills to pick from in an event budget, with the monthly budgets each could pay. */
 export async function getBaselineForEvent(periodId: string): Promise<BaselinePick[]> {
   const teamId = await getWritableTeamId()
-  const [items, inEvent] = await Promise.all([
+  const [items, inEvent, monthly] = await Promise.all([
     db
       .select({
         id: baseItems.id,
         name: baseItems.name,
         default_amount: baseItems.default_amount,
         frequency: baseItems.frequency,
-        priority_category: baseItems.priority_category,
       })
       .from(baseItems)
       .where(and(eq(baseItems.team_id, teamId), isNull(baseItems.archived_at)))
       .orderBy(asc(baseItems.sort_order)),
     db
-      .select({ base_item_id: pe.base_item_id })
+      .select({ id: pe.id, base_item_id: pe.base_item_id, covers_expense_id: pe.covers_expense_id, cover_skip: pe.cover_skip })
       .from(pe)
       .where(and(eq(pe.team_id, teamId), eq(pe.period_id, periodId))),
+    db
+      .select({
+        expense_id: pe.id,
+        base_item_id: pe.base_item_id,
+        period_name: periods.period_name,
+        paid_outside: pe.paid_outside,
+        paid: pe.paid,
+        cleared: pe.cleared,
+        is_complete: pe.is_complete,
+        is_split: pe.is_split,
+      })
+      .from(pe)
+      .innerJoin(periods, eq(periods.id, pe.period_id))
+      .where(and(eq(pe.team_id, teamId), eq(periods.kind, 'monthly'), ne(periods.status, 'complete')))
+      .orderBy(desc(periods.period_month), desc(periods.created_at)),
   ])
-  const added = new Set(inEvent.map((r) => r.base_item_id).filter(Boolean))
-  return items.map((i) => ({ ...i, default_amount: Number(i.default_amount) || 0, added: added.has(i.id) }))
+  const lineByBase = new Map(inEvent.filter((l) => l.base_item_id).map((l) => [l.base_item_id as string, l]))
+  const monthsByBase = new Map<string, BaselineMonth[]>()
+  for (const m of monthly) {
+    if (!m.base_item_id) continue
+    const list = monthsByBase.get(m.base_item_id) ?? []
+    monthsByBase.set(m.base_item_id, list)
+    list.push({
+      expense_id: m.expense_id,
+      period_name: m.period_name,
+      open: !m.paid_outside && !m.paid && !m.cleared && !m.is_complete && !m.is_split,
+    })
+  }
+  return items.map((i) => {
+    const line = lineByBase.get(i.id)
+    return {
+      ...i,
+      default_amount: Number(i.default_amount) || 0,
+      line_id: line?.id ?? null,
+      covers_expense_id: line?.covers_expense_id ?? null,
+      cover_skip: line?.cover_skip ?? false,
+      months: monthsByBase.get(i.id) ?? [],
+    }
+  })
 }
 
-/** Add a Baseline bill to an event budget so it can be paid from the event. */
-export async function addBaselineToEvent(periodId: string, baseItemId: string) {
+/** The monthly line an event line may pay: same team and bill, in a monthly budget. */
+async function checkCoverTarget(teamId: string, baseItemId: string, target: string | null) {
+  if (!target) return
+  const [row] = await db
+    .select({ id: pe.id })
+    .from(pe)
+    .innerJoin(periods, eq(periods.id, pe.period_id))
+    .where(and(eq(pe.id, target), eq(pe.team_id, teamId), eq(pe.base_item_id, baseItemId), eq(periods.kind, 'monthly')))
+  if (!row) throw new Error('That monthly bill was not found')
+}
+
+/**
+ * Add a Baseline bill to an event budget so it can be paid from the event.
+ * `coversExpenseId` is the monthly line it pays ("For Nov 2026"); null = event only.
+ */
+export async function addBaselineToEvent(periodId: string, baseItemId: string, coversExpenseId: string | null) {
   const teamId = await getWritableTeamId()
 
   const [period] = await db
@@ -1885,13 +1941,14 @@ export async function addBaselineToEvent(periodId: string, baseItemId: string) {
     .from(baseItems)
     .where(and(eq(baseItems.id, baseItemId), eq(baseItems.team_id, teamId)))
   if (!item) throw new Error('Bill not found')
+  await checkCoverTarget(teamId, baseItemId, coversExpenseId)
 
   const [dupe] = await db
     .select({ id: pe.id })
     .from(pe)
     .where(and(eq(pe.team_id, teamId), eq(pe.period_id, periodId), eq(pe.base_item_id, baseItemId)))
     .limit(1)
-  if (dupe) return
+  if (dupe) return setEventLineCover(dupe.id, coversExpenseId)
 
   const [{ n }] = await db
     .select({ n: count() })
@@ -1923,7 +1980,36 @@ export async function addBaselineToEvent(periodId: string, baseItemId: string) {
     override_notes: null,
     paid_amount: 0,
     sort_order: Number(n) || 0,
+    covers_expense_id: coversExpenseId,
+    cover_skip: coversExpenseId === null,
   })
 
   revalidatePath(`/periods/${periodId}`)
+}
+
+/**
+ * Change which monthly bill an event line pays (or make it event only). If it's already
+ * paid, the old monthly bill reopens and the new one closes.
+ */
+export async function setEventLineCover(expenseId: string, coversExpenseId: string | null) {
+  const teamId = await getWritableTeamId()
+
+  const [line] = await db
+    .select({ base_item_id: pe.base_item_id, period_id: pe.period_id, kind: periods.kind })
+    .from(pe)
+    .innerJoin(periods, eq(periods.id, pe.period_id))
+    .where(and(eq(pe.id, expenseId), eq(pe.team_id, teamId)))
+  if (!line || line.kind !== 'event' || !line.base_item_id) throw new Error('Not a monthly bill in an event budget')
+  await checkCoverTarget(teamId, line.base_item_id, coversExpenseId)
+
+  await uncoverEventLines(teamId, [expenseId])
+  await db
+    .update(pe)
+    .set({ covers_expense_id: coversExpenseId, cover_skip: coversExpenseId === null, updated_at: new Date().toISOString() })
+    .where(and(eq(pe.id, expenseId), eq(pe.team_id, teamId)))
+  await syncEventCover(teamId, expenseId)
+
+  revalidatePath(`/periods/${line.period_id}`)
+  revalidatePath('/periods', 'layout')
+  revalidatePath('/')
 }

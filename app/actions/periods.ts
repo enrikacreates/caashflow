@@ -452,8 +452,20 @@ export async function getPeriodDetail(periodId: string) {
   for (const list of Object.values(paymentsByExpense)) {
     for (const p of list) p.adjustments = adjustmentsByPayment[p.id as string] ?? []
   }
+  // Event lines that pay a monthly bill: name the monthly budget ("For Nov 2026")
+  const coverIds = expenses.map((e) => e.covers_expense_id).filter((id): id is string => !!id)
+  const coverNames = new Map<string, string>()
+  if (coverIds.length) {
+    const rows = await db
+      .select({ id: t.period_expenses.id, period_name: t.budget_periods.period_name })
+      .from(t.period_expenses)
+      .innerJoin(t.budget_periods, eq(t.budget_periods.id, t.period_expenses.period_id))
+      .where(and(eq(t.period_expenses.team_id, teamId), inArray(t.period_expenses.id, coverIds)))
+    for (const r of rows) coverNames.set(r.id, r.period_name)
+  }
   const expensesWithPayments = expenses.map((e) => ({
     ...e,
+    cover_period_name: e.covers_expense_id ? coverNames.get(e.covers_expense_id) ?? null : null,
     payments: paymentsByExpense[e.id] ?? [],
     adjustments: adjustmentsByExpense[e.id] ?? [],
   }))
