@@ -2104,14 +2104,20 @@ export default function PeriodDetailClient({
       {/* Events show no monthly bills until you add one; then only the ones you added. */}
       {period.kind === 'event' && baselineExpenses.length === 0 ? (
         !isLocked ? (
-          <button
-            type="button"
-            onClick={() => setAddBill({ focus: null })}
-            className="mx-auto flex items-center justify-center gap-1.5 py-1.5 text-[12px] text-text-muted hover:text-primary transition-colors"
-          >
-            <Plus size={13} aria-hidden="true" />
-            Pay a monthly bill from this event
-          </button>
+          // Same white card as Extra Expenses and UpNext, so the event page reads as one set
+          <div className="bg-bg-white rounded-lg shadow-card px-6 py-5 flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-h3 font-bold text-text-heading">
+              Monthly Bills
+              <span className="text-caption font-medium text-text-muted ml-2">pay one from this event</span>
+            </h2>
+            <button
+              type="button"
+              onClick={() => setAddBill({ focus: null })}
+              className="inline-flex items-center gap-1 rounded-full bg-bg-white shadow-card px-3.5 py-2 text-[12px] font-semibold text-primary hover:bg-surface-beige/60 transition-colors"
+            >
+              <Plus size={13} aria-hidden="true" /> Add a monthly bill
+            </button>
+          </div>
         ) : null
       ) : (
       <div className={`${isOpen('expenses') ? 'bg-bg-white rounded-lg shadow-card p-6' : 'px-1 py-2.5 border-b border-text-muted/25 section-closed [&:has(+.section-closed)]:!mb-0'}`}>
@@ -2389,9 +2395,10 @@ export default function PeriodDetailClient({
       )}
 
       {/* ─── One-Time Expenses (ad-hoc, this budget only) ──── */}
-      <div className={`${isOpen('extra') ? 'bg-bg-white rounded-lg shadow-card p-6' : 'px-1 py-2.5 border-b border-text-muted/25 section-closed [&:has(+.section-closed)]:!mb-0'}`}>
+      {/* Event budgets keep this a white card even when closed, matching Monthly Bills and UpNext */}
+      <div className={`${isOpen('extra') ? 'bg-bg-white rounded-lg shadow-card p-6' : isEvent ? 'bg-bg-white rounded-lg shadow-card px-6 py-5' : 'px-1 py-2.5 border-b border-text-muted/25 section-closed [&:has(+.section-closed)]:!mb-0'}`}>
         <div className={`flex flex-wrap items-center justify-between gap-2 ${isOpen('extra') ? 'mb-4' : ''}`}>
-          <h2 className={`${isOpen('extra') ? 'text-h3' : 'text-label'} font-bold text-text-heading`}>
+          <h2 className={`${isOpen('extra') || isEvent ? 'text-h3' : 'text-label'} font-bold text-text-heading`}>
             <button type="button" onClick={() => toggleSection('extra')} className="inline-flex items-center gap-2 hover:text-primary transition-colors">
               <span className="text-text-muted text-base leading-none">{isOpen('extra') ? '▾' : '▸'}</span>
               Extra Expenses
