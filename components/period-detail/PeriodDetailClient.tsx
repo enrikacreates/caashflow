@@ -47,7 +47,7 @@ import { smallConfetti, bigConfetti } from '@/lib/confetti'
 import { notifyError, notifyUndo } from '@/lib/toast'
 import { formatCurrency, formatDate, getOwedAmount, getPriorityPill, linkHref } from '@/lib/utils'
 import BudgetSummaryBar from '@/components/dashboard/BudgetSummaryBar'
-import { calculateDeductions, getDeductionBases, isGrossBasis, basisKey, DEDUCTION_KEYS, calculatePayNowTotal, calculateAccountTransferDetail, getDeductionAccountAllocations, getBudgetedAmount, isFullyPaid, calculatePeriodPaymentSummary, getSpentSoFar, businessCostsForSession, rollupForPeriod, isEventBillInUse } from '@/lib/calculations'
+import { calculateDeductions, getDeductionBases, getBusinessBases, isGrossBasis, basisKey, DEDUCTION_KEYS, calculatePayNowTotal, calculateAccountTransferDetail, getDeductionAccountAllocations, getBudgetedAmount, isFullyPaid, calculatePeriodPaymentSummary, getSpentSoFar, businessCostsForSession, rollupForPeriod, isEventBillInUse } from '@/lib/calculations'
 import type { DeductionMode } from '@/lib/calculations'
 import SavingsAllocationSection from '@/components/period-detail/SavingsAllocationSection'
 import PeriodRequestsPanel from '@/components/period-detail/PeriodRequestsPanel'
@@ -445,7 +445,8 @@ export default function PeriodDetailClient({
     getDeductionBases(incomeItems),
     offTopAdjustment,
     businessCosts.cogs,
-    businessCosts.overhead
+    businessCosts.overhead,
+    getBusinessBases(incomeItems)
   )
   // Every budget shows deductions, events included (event income still starts
   // with deductions skipped, so the card reads $0 until some income takes them)
@@ -1429,7 +1430,8 @@ export default function PeriodDetailClient({
       </div>
 
       {/* ─── Budget details: the numbers in one line; open for everything behind them ── */}
-      <div ref={summaryCardsRef} className="rounded-lg border border-text-muted/25 bg-bg-white/50 px-6 py-3">
+      {/* Events: the Contributions card is solid white like the cards below it */}
+      <div ref={summaryCardsRef} className={`rounded-lg px-6 py-3 ${isEvent ? 'bg-bg-white shadow-card' : 'border border-text-muted/25 bg-bg-white/50'}`}>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <button
             type="button"
@@ -2708,7 +2710,29 @@ function IncomeRow({
           )}
         </div>
       </div>
-      <div className="flex flex-wrap gap-1 mt-1.5">
+      <div className="flex flex-wrap items-center gap-1 mt-1.5">
+        {/* Business income pays tax (figured after business costs); personal income skips tax */}
+        <div role="radiogroup" aria-label="Business or personal income" className="inline-flex rounded-full bg-bg-white p-0.5 mr-1.5">
+          {([['business', 'Business'], ['personal', 'Personal']] as const).map(([kind, label]) => {
+            const isBusiness = !skip.includes('tax')
+            const selected = kind === 'business' ? isBusiness : !isBusiness
+            return (
+              <button
+                key={kind}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                disabled={disabled || saving}
+                onClick={() => { if (!selected) onToggleDeduction('tax') }}
+                className={`text-[11px] font-semibold rounded-full px-2.5 py-0.5 transition-colors disabled:opacity-60 ${
+                  selected ? 'bg-surface-mint text-primary-teal' : 'text-text-muted hover:text-text-heading'
+                }`}
+              >
+                {label}
+              </button>
+            )
+          })}
+        </div>
         {DEDUCTION_KEYS.map((key) => {
           const on = !skip.includes(key)
           return (

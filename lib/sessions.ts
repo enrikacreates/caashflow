@@ -1,4 +1,4 @@
-import { calculateDeductions, businessCostsForSession, getDeductionBases } from './calculations'
+import { calculateDeductions, businessCostsForSession, getDeductionBases, getBusinessBases } from './calculations'
 import type {
   BudgetSession,
   DeductionKey,
@@ -67,7 +67,7 @@ export function summarizeSession(
   const own = data.adjustments.filter((a) => a.session_id === session.id)
   const offTop = own.filter((a) => a.off_top).reduce((s, a) => s + (a.amount || 0), 0)
   const costs = data.expenses ? businessCostsForSession(data.expenses, session.id, settings) : { cogs: 0, overhead: 0 }
-  const deductions = calculateDeductions(income, settings, session.deduction_overrides, getDeductionBases(items), offTop, costs.cogs, costs.overhead)
+  const deductions = calculateDeductions(income, settings, session.deduction_overrides, getDeductionBases(items), offTop, costs.cogs, costs.overhead, getBusinessBases(items))
   const adjustment = own.reduce((s, a) => s + (a.amount || 0), 0)
   // incomeAfterDeductions already carries the off-the-top adjustments
   return { income, deductions, adjustment, toBudget: deductions.incomeAfterDeductions + (adjustment - offTop) }

@@ -74,6 +74,17 @@ export function getDeductionBases(
   return bases
 }
 
+/**
+ * The business part of each deduction's base. Business income is income that pays
+ * tax (Business on the income line); Personal income skips tax. Business costs
+ * (COGS, Overhead) come out of this part only, never out of personal income.
+ */
+export function getBusinessBases(
+  items: { amount: number; skip_deductions?: DeductionKey[] | null }[]
+): Record<DeductionKey, number> {
+  return getDeductionBases(items.filter((i) => !(i.skip_deductions ?? []).includes('tax')))
+}
+
 /** Deductions that come off the top (after fees, before the rest) unless toggled otherwise. */
 export const GROSS_BY_DEFAULT: readonly DeductionKey[] = []
 
@@ -113,7 +124,9 @@ export function calculateDeductions(
   bases?: Partial<Record<DeductionKey, number>>,
   offTopAdjustment = 0,
   cogs = 0,
-  overhead = 0
+  overhead = 0,
+  /** From getBusinessBases: lets business costs come out of business income only */
+  businessBases?: Partial<Record<DeductionKey, number>>
 ) {
   const grossBase = (key: DeductionKey) => bases?.[key] ?? income
   const resolve = (key: DeductionKey, base: number) =>
@@ -132,8 +145,20 @@ export function calculateDeductions(
   const overheadOut = Math.max(0, overhead)
   const net = afterFees - offTopDeductions - cogsOut - overheadOut
   const ratio = income > 0 ? Math.max(0, net) / income : 0
+  // With business bases: fees and off-the-top deductions shrink every income alike,
+  // then business costs come out of business income alone, so tax is figured on
+  // business income minus business costs and personal income never carries them.
+  const keep = afterFees > 0 ? Math.max(0, afterFees - offTopDeductions) / afterFees : 0
+  const scaled = feeRatio * keep
+  const businessIn = (businessBases?.tax ?? 0) * scaled
+  const businessRatio = businessIn > 0 ? Math.max(0, businessIn - cogsOut - overheadOut) / businessIn : 0
+  const netBase = (key: DeductionKey) => {
+    if (!businessBases) return grossBase(key) * ratio
+    const biz = Math.min(businessBases[key] ?? 0, grossBase(key))
+    return (grossBase(key) - biz) * scaled + biz * scaled * businessRatio
+  }
   const all = {} as Record<DeductionKey, EffectiveDeduction>
-  for (const key of DEDUCTION_KEYS) all[key] = gross[key] ?? resolve(key, grossBase(key) * ratio)
+  for (const key of DEDUCTION_KEYS) all[key] = gross[key] ?? resolve(key, netBase(key))
   // Broom: leftover swept into a deduction rides on top of its % or $
   for (const key of DEDUCTION_KEYS) {
     const extra = Number(overrides?.[`${key}_extra` as keyof DeductionOverrides]) || 0
